@@ -300,3 +300,52 @@ export function pendingCharges(subs = [], movements = [], today = new Date(), { 
   }
   return out.sort((a, b) => a.date - b.date);
 }
+
+/**
+ * Cobros automáticos de suscripciones. Una suscripción con cuenta (accountId)
+ * genera, al llegar cada fecha de cobro, un gasto que sale de esa cuenta.
+ * - Solo desde que elegiste la cuenta (autoFromAt) y nunca antes de hoy.
+ * - chargedThrough recuerda el último cobro generado: si borras uno, no vuelve.
+ * - Un cobro ya registrado a mano (mismo subscriptionId y fecha) no se repite.
+ * - El id es fijo (auto-<suscripción>-<fecha>): si dos dispositivos lo generan
+ *   a la vez, es el mismo elemento y no se duplica al sincronizar.
+ */
+export const autoChargeId = (subId, chargeDate) => `auto-${subId}-${chargeDate}`;
+
+export function dueCharges(subs = [], movements = [], today = new Date()) {
+  const done = new Set(movements.filter((m) => m.subscriptionId).map((m) => `${m.subscriptionId}|${m.chargeDate}`));
+  const end = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const out = [];
+  for (const s of subs) {
+    if (s.active === false || !s.accountId || !s.autoFromAt || !(toNumber(s.amount) > 0)) continue;
+    const from = new Date(s.autoFromAt);
+    let start = new Date(from.getFullYear(), from.getMonth(), from.getDate());
+    const after = parseDate(s.chargedThrough);
+    if (after && addDays(after, 1) > start) start = addDays(after, 1);
+    const f = FREQUENCIES[s.frequency] || FREQUENCIES.monthly;
+    const anchor = parseDate(s.nextDate)?.getDate();
+    let d = nextChargeDate(s, start);
+    let guard = 0;
+    while (d && d <= end && guard++ < 400) {
+      const chargeDate = isoDate(d);
+      if (!done.has(`${s.id}|${chargeDate}`)) {
+        out.push({
+          sub: s,
+          chargeDate,
+          movement: {
+            id: autoChargeId(s.id, chargeDate), type: 'expense', source: 'subscription',
+            subscriptionId: s.id, chargeDate, date: chargeDate,
+            merchant: s.name || 'Suscripción', category: 'Suscripciones',
+            amount: round2(toNumber(s.amount)), myShare: round2(toNumber(s.amount)), shares: [],
+            currency: s.currency || 'EUR', accountId: s.accountId,
+            // Cuenta desde el inicio del día del cobro (o desde que elegiste la cuenta).
+            at: Math.max(d.getTime() + 1000, s.autoFromAt + 1),
+            ...(s.demo ? { demo: true } : {}),
+          },
+        });
+      }
+      d = f.months ? addMonths(d, f.months, anchor) : f.step(d);
+    }
+  }
+  return out;
+}

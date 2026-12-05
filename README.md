@@ -52,6 +52,7 @@ tests/
   e2ee.test.mjs          cifrado con dos dispositivos: bloqueo, frase, código, manipulación, desactivar
   movements.test.mjs     gastos compartidos, saldos, cobros, pagos, importes y sincronización
   finance.test.mjs       rendimiento, posiciones sin coste, compras y ventas, ingresos en cuentas, flujo mensual
+  subscriptions.test.mjs cobros automáticos de suscripciones desde una cuenta
   pgBackend.mjs          Postgres en memoria con el esquema real e imitación de auth.uid()
   supabase-stub.mjs      SIMULADOR de Supabase solo para probar la app en local (no seguro)
 ```
@@ -76,8 +77,14 @@ tests/
 - **Gastos › Flujo mensual**: ingresos, gastos y balance neto de este mes (o de los últimos 6),
   evolución de 6 meses y gastos por categoría. Gastos = tu parte de cada gasto + lo que debes.
   No cuentan traspasos, compras o ventas de inversiones ni lo que te devuelven de un gasto
-  compartido. Una suscripción **solo cuenta cuando registras el pago** («Registrar pago» en
-  Próximos cargos); hasta entonces aparece aparte.
+  compartido. Una suscripción **solo cuenta cuando se registra el pago**; hasta entonces
+  aparece aparte en Próximos cargos.
+- **Cobro automático de suscripciones**: si en la suscripción eliges «Se cobra de» una cuenta,
+  cada fecha de cobro se apunta sola como gasto (categoría Suscripciones) y se descuenta de esa
+  cuenta. Empieza desde que eliges la cuenta (no cobra fechas anteriores); si borras un cobro
+  no vuelve a aparecer; un pago registrado a mano no se cobra dos veces; y el id fijo de cada
+  cobro evita duplicados aunque dos dispositivos lo apunten a la vez. Sin cuenta, se registra
+  a mano con «Registrar pago».
 
 ## Rendimiento de inversiones (Patrimonio › Rendimiento)
 

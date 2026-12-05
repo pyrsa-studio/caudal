@@ -29,12 +29,13 @@ export function render(model, ctx) {
   }
   const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
 
+  const accounts = new Map(ctx.state.assets.map((a) => [a.id, a.name]));
   const row = (sub, date, inDays) => `
     <li class="item-row">
       ${date ? `<div class="datebox"><span>${monthShort(date)}</span><strong>${dayNum(date)}</strong></div>` : '<div class="datebox off"><span>—</span></div>'}
       <div class="grow">
         <p class="row-title">${esc(sub.name)} ${demoTag(sub)}${sub.active === false ? '<span class="tag">En pausa</span>' : ''}</p>
-        <p class="row-sub">${esc(sub.category || 'Sin categoría')} · ${FREQUENCIES[sub.frequency]?.label || 'Mensual'}${date ? ` · ${inDaysLabel(inDays)}` : ''}</p>
+        <p class="row-sub">${esc(sub.category || 'Sin categoría')} · ${FREQUENCIES[sub.frequency]?.label || 'Mensual'}${date ? ` · ${inDaysLabel(inDays)}` : ''}${sub.accountId ? ` · ${icon('bolt', 12)} se cobra de ${esc(accounts.get(sub.accountId) || 'una cuenta eliminada')}` : ''}</p>
       </div>
       <p class="row-title num">${money(toNumber(sub.amount), { decimals: 2, currency: sub.currency || model.base })}</p>
       ${rowActions('subscriptions', sub.id)}
@@ -55,6 +56,7 @@ export function render(model, ctx) {
       <div class="card-head"><h2>Coste mensual por categoría</h2></div>
       <ul class="list">${cats.map(([k, v]) => `<li class="dist-row"><div class="grow"><p class="row-title">${esc(k)}</p><div class="meter"><span style="width:${s.monthly ? (v / s.monthly) * 100 : 0}%"></span></div></div><p class="row-title num">${money(v, { decimals: 2 })}</p></li>`).join('')}</ul>
       <p class="footnote">Importes anuales, trimestrales y semanales prorrateados a su equivalente mensual.</p>
+      <p class="footnote">Si eliges en una suscripción la cuenta de la que se cobra, el día del cobro se apunta sola como gasto y se descuenta de esa cuenta.</p>
     </article>
   </section>`;
 }

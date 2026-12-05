@@ -6,7 +6,7 @@ import { buildPortfolio } from './valuation.js';
 import { setBaseCurrency } from './ui/format.js';
 import { icon, LOGO } from './ui/icons.js';
 import { assetForm, debtForm, subscriptionForm, movementForm, incomeForm, transferForm, tradeForm, settleOweDialog, paymentSheet, confirmDialog, authDialog, typedConfirm, e2eeDialog } from './ui/forms.js';
-import { parsePaymentQuery, accountForCard, paymentRef, findDuplicatePayment } from './movements.js';
+import { parsePaymentQuery, accountForCard, paymentRef, findDuplicatePayment, dueCharges } from './movements.js';
 import { isoDate, addMonths } from './dates.js';
 import { syncInfo } from './ui/components.js';
 import { esc } from './ui/format.js';
@@ -207,6 +207,31 @@ function handlePayment() {
   });
 }
 
+// ---------- suscripciones: cobro automático en su fecha ----------
+let charging = false;
+function applyDueCharges() {
+  if (charging || !account.status().ready) return;
+  const s = store.get();
+  const due = dueCharges(s.subscriptions, s.movements, new Date());
+  if (!due.length) return;
+  charging = true;
+  try {
+    const last = new Map();
+    for (const d of due) {
+      if (!store.find('movements', d.movement.id)) store.upsert('movements', d.movement);
+      if (!last.has(d.sub.id) || d.chargeDate > last.get(d.sub.id)) last.set(d.sub.id, d.chargeDate);
+    }
+    for (const [id, date] of last) {
+      const sub = store.find('subscriptions', id);
+      if (sub && (!sub.chargedThrough || sub.chargedThrough < date)) store.upsert('subscriptions', { ...sub, chargedThrough: date });
+    }
+  } finally {
+    charging = false;
+  }
+}
+setInterval(applyDueCharges, 15 * 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) applyDueCharges(); });
+
 function download(name, text) {
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
   const a = Object.assign(document.createElement('a'), { href: url, download: name });
@@ -382,13 +407,14 @@ document.addEventListener('change', async (ev) => {
 });
 
 // Cambios tuyos: al momento. Los que llegan de otro dispositivo: sin interrumpir el desplazamiento.
-store.subscribe(() => (userBusy() ? renderSoon() : render()));
+store.subscribe(() => { (userBusy() ? renderSoon() : render()); queueMicrotask(applyDueCharges); });
 // Sin redibujar mientras se escribe en Ajustes (para no perder el foco).
 const typing = () => route() === 'ajustes' && document.activeElement?.matches('#main input');
 account.addEventListener('change', () => {
   if (account.status().recovery && !document.getElementById('modal').open) authDialog('newpassword', account);
   if (!typing()) renderSoon();
   handlePayment();
+  applyDueCharges();
 });
 // Los cambios de precio no redibujan Ajustes (evita perder el foco al escribir claves).
 prices.addEventListener('change', () => { if (route() !== 'ajustes' || !document.activeElement?.matches('input')) renderSoon(); });

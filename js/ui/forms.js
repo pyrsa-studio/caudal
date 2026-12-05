@@ -273,6 +273,8 @@ export function subscriptionForm(sub, ctx) {
       <label class="field"><span>Frecuencia</span><select name="frequency">${options(FREQUENCIES, s.frequency)}</select></label>
       <label class="field"><span>Próximo cobro</span><input type="date" name="nextDate" value="${esc(s.nextDate || '')}"></label>
     </div>
+    <label class="field"><span>Se cobra de</span><select name="accountId">${accountOptions(ctx.state.assets, s.accountId, 'Ninguna cuenta (lo registro yo)')}</select>
+      <small>Con una cuenta, cada fecha de cobro se apunta sola como gasto y se descuenta de esa cuenta. Empieza a contar desde hoy: los cobros anteriores no se descuentan.</small></label>
     <label class="check"><input type="checkbox" name="active" ${s.active !== false ? 'checked' : ''}> Activa (desmárcala para pausarla sin borrarla)</label>
     <p class="footnote">Cuando pase la fecha, el próximo cobro se calcula solo según la frecuencia.</p>`;
   open(shell(sub ? 'Editar suscripción' : 'Nueva suscripción', body), (d) => bindSubmit(d, (fd) => {
@@ -280,7 +282,12 @@ export function subscriptionForm(sub, ctx) {
     need(name, 'Pon un nombre a la suscripción.');
     need(toNumber(fd.get('amount')) > 0, 'El importe debe ser mayor que cero.');
     need(fd.get('nextDate'), 'Indica la fecha del próximo cobro.');
-    store.upsert('subscriptions', { ...(sub || {}), name, category: fd.get('category').trim(), amount: toNumber(fd.get('amount')), currency: fd.get('currency'), frequency: fd.get('frequency'), nextDate: fd.get('nextDate'), active: fd.get('active') === 'on' });
+    const accountId = fd.get('accountId') || '';
+    const item = { ...(sub || {}), name, category: fd.get('category').trim(), amount: toNumber(fd.get('amount')), currency: fd.get('currency'), frequency: fd.get('frequency'), nextDate: fd.get('nextDate'), active: fd.get('active') === 'on', accountId };
+    // Cobro automático desde ahora (al elegir o cambiar la cuenta, o al reactivarla).
+    if (accountId && (accountId !== sub?.accountId || !sub?.autoFromAt || (sub?.active === false && item.active))) item.autoFromAt = Date.now();
+    if (!accountId) delete item.autoFromAt;
+    store.upsert('subscriptions', item);
   }));
 }
 

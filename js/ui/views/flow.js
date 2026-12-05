@@ -69,7 +69,7 @@ export function render(model, ctx) {
     </article>
   </section>
   ${chargesCard(model, ctx)}
-  <p class="footnote">${icon('info', 14)} Ingresos = ingresos registrados. Gastos = tu parte de cada gasto más lo que debes a otros. No cuentan los traspasos entre tus cuentas, las compras y ventas de inversiones ni lo que te devuelven de gastos compartidos. Una suscripción solo cuenta cuando registras el pago.${r.skipped ? ` ${r.skipped} movimientos en otra moneda no se incluyen por falta de tipo de cambio.` : ''}</p>`;
+  <p class="footnote">${icon('info', 14)} Ingresos = ingresos registrados. Gastos = tu parte de cada gasto más lo que debes a otros. No cuentan los traspasos entre tus cuentas, las compras y ventas de inversiones ni lo que te devuelven de gastos compartidos. Una suscripción cuenta cuando se registra el pago: solo, el día del cobro, si le elegiste una cuenta.${r.skipped ? ` ${r.skipped} movimientos en otra moneda no se incluyen por falta de tipo de cambio.` : ''}</p>`;
 }
 
 function categoriesBody(r) {
@@ -87,6 +87,7 @@ function categoriesBody(r) {
 function chargesCard(model, ctx) {
   const list = pendingCharges(ctx.state.subscriptions, model.movements, new Date(), { back: 31, ahead: 31 }).slice(0, 8);
   if (!list.length) return '';
+  const accounts = new Map(ctx.state.assets.map((a) => [a.id, a.name]));
   return `<section class="card">
     <div class="card-head"><h2>Próximos cargos</h2><span class="muted">No cuentan hasta registrarlos</span></div>
     <ul class="list">${list.map(({ sub, date, chargeDate, past }) => `
@@ -94,7 +95,9 @@ function chargesCard(model, ctx) {
         <div class="datebox"><span>${monthShort(date)}</span><strong>${dayNum(date)}</strong></div>
         <div class="grow"><p class="row-title">${esc(sub.name)}${sub.demo ? ' <span class="tag tag-demo">Demo</span>' : ''}</p><p class="row-sub">${past ? '<span class="warn-text">Fecha pasada · sin registrar</span>' : esc(sub.category || 'Suscripción')}</p></div>
         <p class="row-title num">${money(Number(sub.amount), { decimals: 2, currency: sub.currency || model.base })}</p>
-        <button class="btn btn-ghost btn-sm" data-action="pay-sub" data-id="${esc(sub.id)}" data-date="${chargeDate}">${icon('check', 15)} Registrar pago</button>
+        ${sub.accountId && sub.autoFromAt && !past
+          ? `<span class="tag tag-on" title="Se descontará de ${esc(accounts.get(sub.accountId) || 'la cuenta')} ese día">${icon('bolt', 12)} Automático</span>`
+          : `<button class="btn btn-ghost btn-sm" data-action="pay-sub" data-id="${esc(sub.id)}" data-date="${chargeDate}">${icon('check', 15)} Registrar pago</button>`}
       </li>`).join('')}</ul>
   </section>`;
 }

@@ -131,6 +131,7 @@ function row(m, model, accounts) {
   }
   const tags = [
     m.source === 'applepay' ? '<span class="tag">Apple Pay</span>' : '',
+    m.source === 'subscription' ? '<span class="tag tag-on">Suscripción</span>' : '',
     m.shares?.length ? '<span class="tag tag-on">Compartido</span>' : '',
     m.type === 'owe' ? `<span class="tag tag-warn">${m.settledAt ? 'Devuelto' : 'Pagó otra persona'}</span>` : '',
   ].join('');
