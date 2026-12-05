@@ -69,6 +69,31 @@ function shell() {
     <dialog id="modal" aria-modal="true"></dialog>`;
 }
 
+let lastHtml = '';
+let lastRoute = '';
+
+// ---------- redibujado sin tirones ----------
+// Los cambios que llegan solos (precios, sincronización) esperan a que dejes de
+// desplazarte o tocar la pantalla, y se agrupan en un solo redibujado por fotograma.
+let lastScrollAt = 0;
+let touching = false;
+let bgQueued = false;
+addEventListener('scroll', () => { lastScrollAt = performance.now(); }, { passive: true });
+addEventListener('touchstart', () => { touching = true; }, { passive: true });
+addEventListener('touchend', () => { touching = false; lastScrollAt = performance.now(); }, { passive: true });
+addEventListener('touchcancel', () => { touching = false; }, { passive: true });
+const userBusy = () => touching || performance.now() - lastScrollAt < 450;
+function renderSoon() {
+  if (bgQueued) return;
+  bgQueued = true;
+  const tick = () => {
+    if (userBusy() || document.hidden) { setTimeout(tick, 250); return; }
+    requestAnimationFrame(() => { bgQueued = false; render(); });
+  };
+  tick();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) renderSoon(); });
+
 function render() {
   const s = store.get();
   setBaseCurrency(s.settings.baseCurrency);
@@ -85,12 +110,18 @@ function render() {
   const acc = account.status();
   const ctx = { state: s, ui, summary: prices.summary(), prices, account: acc };
   const main = document.getElementById('main');
-  const scroll = window.scrollY;
-  cleanup?.();
-  main.innerHTML = syncAlert(acc, id) + ROUTES[id].view.render(model, ctx);
+  const html = syncAlert(acc, id) + ROUTES[id].view.render(model, ctx);
   renderAccountChrome(acc);
-  cleanup = ROUTES[id].view.after?.(main, model, ctx) || null;
-  window.scrollTo(0, scroll);
+  // Si no ha cambiado nada visible, no se toca la página (ni la gráfica).
+  if (html !== lastHtml || id !== lastRoute) {
+    const scroll = window.scrollY;
+    cleanup?.();
+    main.innerHTML = html;
+    cleanup = ROUTES[id].view.after?.(main, model, ctx) || null;
+    if (id === lastRoute && window.scrollY !== scroll) window.scrollTo(0, scroll);
+    lastHtml = html;
+    lastRoute = id;
+  }
   document.querySelectorAll('[data-route]').forEach((a) => a.classList.toggle('active', a.dataset.route === id));
   document.title = `${ROUTES[id].label} · ${APP_NAME}`;
 }
@@ -323,16 +354,17 @@ document.addEventListener('change', async (ev) => {
   prices.restart();
 });
 
-store.subscribe(render);
+// Cambios tuyos: al momento. Los que llegan de otro dispositivo: sin interrumpir el desplazamiento.
+store.subscribe(() => (userBusy() ? renderSoon() : render()));
 // Sin redibujar mientras se escribe en Ajustes (para no perder el foco).
 const typing = () => route() === 'ajustes' && document.activeElement?.matches('#main input');
 account.addEventListener('change', () => {
   if (account.status().recovery && !document.getElementById('modal').open) authDialog('newpassword', account);
-  if (!typing()) render();
+  if (!typing()) renderSoon();
   handlePayment();
 });
 // Los cambios de precio no redibujan Ajustes (evita perder el foco al escribir claves).
-prices.addEventListener('change', () => { if (route() !== 'ajustes' || !document.activeElement?.matches('input')) render(); });
+prices.addEventListener('change', () => { if (route() !== 'ajustes' || !document.activeElement?.matches('input')) renderSoon(); });
 window.addEventListener('hashchange', () => { ui.addMenu = false; if (hashParts().path === 'pago') { handlePayment(); return; } render(); document.getElementById('main').focus({ preventScroll: true }); window.scrollTo(0, 0); });
 
 shell();
