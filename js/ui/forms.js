@@ -11,10 +11,49 @@ import { splitShares, isPaymentAccount, accountDeltas, round2 } from '../movemen
 
 const dialog = () => document.getElementById('modal');
 
+// ---------- hoja fija en el móvil ----------
+// En el iPhone, «overflow: hidden» no impide que la página de detrás se mueva, y
+// con el teclado abierto se puede arrastrar todo. Se fija el fondo y se coloca la
+// hoja justo encima del teclado.
+let lockedY = null;
+function lockPage() {
+  if (lockedY !== null) return;
+  lockedY = window.scrollY;
+  Object.assign(document.body.style, { position: 'fixed', top: `-${lockedY}px`, left: '0', right: '0', width: '100%' });
+}
+function unlockPage() {
+  if (lockedY === null) return;
+  const y = lockedY;
+  lockedY = null;
+  Object.assign(document.body.style, { position: '', top: '', left: '', right: '', width: '' });
+  window.scrollTo(0, y);
+  requestAnimationFrame(() => { if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y); });
+}
+function fitToKeyboard() {
+  const d = dialog();
+  const vv = window.visualViewport;
+  if (!d.open || !vv) return;
+  // Hueco que tapa el teclado por abajo
+  const covered = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+  d.style.setProperty('--kb', `${covered}px`);
+  d.style.setProperty('--vvh', `${vv.height}px`);
+}
+window.visualViewport?.addEventListener('resize', fitToKeyboard);
+window.visualViewport?.addEventListener('scroll', fitToKeyboard);
+
 function open(html, onMount) {
   const d = dialog();
   d.innerHTML = html;
-  if (!d.open) d.showModal();
+  if (!d.open) {
+    lockPage();
+    d.showModal();
+    d.addEventListener('close', () => { unlockPage(); d.style.removeProperty('--kb'); d.style.removeProperty('--vvh'); }, { once: true });
+  }
+  fitToKeyboard();
+  // Al enfocar un campo, que quede a la vista dentro de la hoja (no moviendo la página)
+  d.querySelector('.sheet-body')?.addEventListener('focusin', (e) => {
+    setTimeout(() => { fitToKeyboard(); e.target.scrollIntoView?.({ block: 'nearest' }); }, 250);
+  });
   d.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => d.close()));
   onMount?.(d);
   d.querySelector('input:not([type=hidden]), select')?.focus();
