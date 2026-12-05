@@ -3,6 +3,7 @@
 
 import { addDays, addMonths, isoDate, parseDate, startOfDay, daysBetween } from './dates.js';
 import { accountDeltas, receivables, payables, monthSpend } from './movements.js';
+import { isInvestment, positionOf, performance } from './investments.js';
 
 export const ASSET_KINDS = {
   cash: { label: 'Efectivo', color: '#2F6B4F' },
@@ -155,7 +156,7 @@ export function changeSince(history, currentNet, days, today = new Date()) {
 export function seriesWithToday(history, totals, today = new Date()) {
   const t = isoDate(today);
   const pts = history.filter((h) => h.date !== t).map((h) => ({ ...h }));
-  if (totals) pts.push({ date: t, assets: totals.assets, debts: totals.debts, net: totals.net, live: true });
+  if (totals) pts.push({ date: t, assets: totals.assets, debts: totals.debts, net: totals.net, invest: totals.invest, live: true });
   return pts.sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 
@@ -170,11 +171,20 @@ export function buildPortfolio(state, { quoteFor, fx, today = new Date() }) {
   const movements = state.movements || [];
   // Saldo de las cuentas = saldo fijado a mano + movimientos posteriores.
   const deltas = accountDeltas(movements, state.assets, fx);
+  // Inversiones = lo que escribiste a mano + compras y ventas posteriores.
+  const positions = new Map();
   const valued = state.assets.map((a) => {
     const delta = deltas.get(a.id) || 0;
-    const v = valueAsset(delta ? { ...a, value: toNumber(a.value) + delta } : a, a.valuation === 'market' ? quoteFor(a) : null, fx, base);
-    return { ...v, asset: a, movementDelta: delta };
+    let effective = delta ? { ...a, value: toNumber(a.value) + delta } : a;
+    if (isInvestment(a)) {
+      const pos = positionOf(a, movements, fx, base);
+      positions.set(a.id, pos);
+      if (pos.trades.length) effective = { ...a, quantity: pos.quantity, value: pos.value };
+    }
+    const v = valueAsset(effective, a.valuation === 'market' ? quoteFor(a) : null, fx, base);
+    return { ...v, asset: a, movementDelta: delta, position: positions.get(a.id) || null };
   });
+  const perf = performance(valued, positions);
   const debts = state.debts.map((d) => ({ debt: d, value: debtValue(d, fx, base) }));
   const owedToMe = receivables(movements, fx, base);
   const iOwe = payables(movements, fx, base);
@@ -183,6 +193,8 @@ export function buildPortfolio(state, { quoteFor, fx, today = new Date() }) {
   const unpriced = valued.filter((v) => v.status === 'unavailable');
   const loading = valued.filter((v) => v.status === 'loading');
   const totals = { assets: totalAssets, debts: totalDebts, net: totalAssets - totalDebts };
+  // Para la gráfica de rendimiento: valor de las posiciones con coste conocido frente a ese coste.
+  if (perf.gain != null) totals.invest = { value: perf.coveredValue, cost: perf.cost };
   const series = seriesWithToday(state.history, state.assets.length || state.debts.length || movements.length ? totals : null, today);
 
   return {
@@ -199,6 +211,8 @@ export function buildPortfolio(state, { quoteFor, fx, today = new Date() }) {
     receivables: owedToMe,
     payables: iOwe,
     spend: monthSpend(movements, fx, base, today),
+    performance: perf,
+    fx,
     subscriptions: { ...subscriptionCosts(state.subscriptions, fx, base), upcoming: upcomingCharges(state.subscriptions, today) },
     change30: changeSince(state.history, totals.net, 30, today),
     series,

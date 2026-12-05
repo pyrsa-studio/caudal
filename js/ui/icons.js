@@ -28,6 +28,10 @@ const paths = {
   calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',
   shield: '<path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/>',
   bolt: '<path d="M13 3 5 13h6l-1 8 8-10h-6z"/>',
+  trend: '<path d="M4 17l5-5 4 4 7-8"/><path d="M15 8h5v5"/>',
+  swap: '<path d="M7 7h12l-3-3M17 17H5l3 3"/>',
+  arrowLeft: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+  income: '<path d="M12 4v12M7 11l5 5 5-5"/><path d="M5 20h14"/>',
 };
 
 export const icon = (name, size) => svg(paths[name] || '', size);

@@ -1,11 +1,11 @@
 import { icon } from '../icons.js';
 import { esc, money, percent } from '../format.js';
-import { pageHeader, demoBanner, emptyState, priceStatusBar, quoteChip, assetDetail, rowActions, demoTag } from '../components.js';
+import { pageHeader, subnav, demoBanner, emptyState, priceStatusBar, quoteChip, assetDetail, rowActions, demoTag } from '../components.js';
 import { ASSET_KINDS } from '../../valuation.js';
 
 export function render(model, ctx) {
   const add = `<button class="btn btn-primary" data-action="add" data-collection="assets">${icon('plus', 16)} Añadir activo</button>`;
-  const head = pageHeader('Patrimonio', { subtitle: `Activos valorados en ${model.base}`, actions: add });
+  const head = `${pageHeader('Patrimonio', { subtitle: `Activos valorados en ${model.base}`, actions: add })}${subnav([['patrimonio', 'Activos'], ['rendimiento', 'Rendimiento']], 'patrimonio')}`;
 
   if (!model.valued.length) {
     return `${head}${demoBanner(model)}<section class="card">${emptyState({

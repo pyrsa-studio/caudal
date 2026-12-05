@@ -36,7 +36,8 @@ js/
   store.js               almacén local: espacios por cuenta, cola de cambios pendientes, claves aparte
   crypto/e2ee.js         cifrado de extremo a extremo con libsodium (Argon2id + XChaCha20-Poly1305)
   valuation.js           lógica pura: valoración, totales, distribución, suscripciones, histórico
-  movements.js           lógica pura de gastos: reparto, saldos de cuentas, «te deben», «debes», atajo de Apple Pay
+  movements.js           lógica pura de movimientos: gastos, ingresos, traspasos, saldos, flujo mensual, cargos pendientes
+  investments.js         lógica pura de inversiones: posición (compras y ventas a coste medio) y rendimiento
   demo.js                datos de demostración (todos con demo: true; nunca se sincronizan)
   sync/
     account.js           cuenta opcional: sesión, cambio de espacio, cerrar sesión, eliminar cuenta
@@ -50,6 +51,7 @@ tests/
   sync.test.mjs          dos dispositivos, dos personas, sin conexión, conflictos, RLS, borrado de cuenta
   e2ee.test.mjs          cifrado con dos dispositivos: bloqueo, frase, código, manipulación, desactivar
   movements.test.mjs     gastos compartidos, saldos, cobros, pagos, importes y sincronización
+  finance.test.mjs       rendimiento, posiciones sin coste, compras y ventas, ingresos en cuentas, flujo mensual
   pgBackend.mjs          Postgres en memoria con el esquema real e imitación de auth.uid()
   supabase-stub.mjs      SIMULADOR de Supabase solo para probar la app en local (no seguro)
 ```
@@ -65,6 +67,28 @@ tests/
 - Los saldos no se reescriben: saldo de la cuenta = saldo que fijaste a mano + movimientos
   apuntados **después**. Si escribes el saldo real del banco, lo anterior queda incluido y no
   se cuenta dos veces.
+
+### Ingresos, traspasos y flujo mensual
+
+- **Ingreso**: concepto, importe, fecha, categoría, cuenta y nota. Se suma a la cuenta con la
+  misma regla que los gastos (solo si es posterior al último saldo que fijaste a mano).
+- **Traspaso** entre tus cuentas: resta de una y suma a la otra; no es ingreso ni gasto.
+- **Gastos › Flujo mensual**: ingresos, gastos y balance neto de este mes (o de los últimos 6),
+  evolución de 6 meses y gastos por categoría. Gastos = tu parte de cada gasto + lo que debes.
+  No cuentan traspasos, compras o ventas de inversiones ni lo que te devuelven de un gasto
+  compartido. Una suscripción **solo cuenta cuando registras el pago** («Registrar pago» en
+  Próximos cargos); hasta entonces aparece aparte.
+
+## Rendimiento de inversiones (Patrimonio › Rendimiento)
+
+- En cada acción, fondo o cripto puedes indicar el **coste de compra total** (opcional).
+- **Compra o venta**: una compra suma cantidad (o valor, si es manual) y coste, y el dinero sale
+  de la cuenta elegida; una venta resta coste a **precio medio** y la diferencia con lo cobrado
+  es la **ganancia realizada**. No son gastos ni ingresos.
+- Valor de la cartera = inversiones con precio. Aportado, ganancia y % = solo las que tienen
+  coste: `ganancia = valor − coste`, `% = ganancia / coste`. Sin coste → «Rentabilidad
+  pendiente» (su valor sigue contando en el patrimonio). Sin cotización → no se suma ni se
+  estima. La gráfica compara valor y capital aportado con un punto diario del histórico.
 
 ### Apple Pay (atajo de iPhone)
 

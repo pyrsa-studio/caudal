@@ -226,9 +226,11 @@ export function createStore(storage) {
       }
       const round = (n) => Math.round(n * 100) / 100;
       const point = { date: today, assets: round(totals.assets), debts: round(totals.debts), net: round(totals.net) };
+      if (totals.invest) point.invest = { value: round(totals.invest.value), cost: round(totals.invest.cost) };
       if (hasDemo) point.demo = true;
       const prev = state.history.find((h) => h.date === today);
-      if (prev && prev.net === point.net && prev.assets === point.assets && prev.debts === point.debts && !!prev.demo === !!point.demo) {
+      const sameInvest = JSON.stringify(prev?.invest ?? null) === JSON.stringify(point.invest ?? null);
+      if (prev && sameInvest && prev.net === point.net && prev.assets === point.assets && prev.debts === point.debts && !!prev.demo === !!point.demo) {
         if (generated) persist();
         return generated;
       }

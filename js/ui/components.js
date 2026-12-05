@@ -20,6 +20,14 @@ export function demoBanner(model) {
   </div>`;
 }
 
+/** Pestañas dentro de una sección (Activos | Rendimiento, Movimientos | Flujo). */
+export function subnav(items, current) {
+  return `<nav class="subnav" aria-label="Secciones">${items.map(([id, label]) => `<a href="#/${id}" class="${id === current ? 'on' : ''}" ${id === current ? 'aria-current="page"' : ''}>${esc(label)}</a>`).join('')}</nav>`;
+}
+
+/** «+1.234 €» / «−56 €» con signo explícito. */
+export const signedMoney = (v, opts) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${money(Math.abs(v), opts)}`;
+
 export const demoTag = (item) => (item.demo ? '<span class="tag tag-demo">Demo</span>' : '');
 
 export function emptyState({ ico = 'info', title, text, actions = '' }) {

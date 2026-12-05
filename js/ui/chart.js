@@ -106,3 +106,115 @@ export function mountAreaChart(el, series) {
 }
 
 export { compact };
+
+const shortMoney = (v) => {
+  const a = Math.abs(v);
+  return a >= 1e6 ? `${+(v / 1e6).toFixed(1)}M` : a >= 1000 ? `${+(v / 1000).toFixed(a >= 1e4 ? 0 : 1)}k` : `${Math.round(v)}`;
+};
+function niceTicks(lo, hi, n = 3) {
+  const raw = (hi - lo) / n || 1;
+  const p = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((k) => k * p).find((k) => k >= raw) || raw;
+  const out = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + 1e-9; v += step) out.push(v);
+  return out;
+}
+function observe(el, draw) {
+  draw();
+  let lastW = el.clientWidth;
+  const ro = new ResizeObserver(() => { if (Math.abs(el.clientWidth - lastW) > 4) { lastW = el.clientWidth; draw(); } });
+  ro.observe(el);
+  return () => ro.disconnect();
+}
+
+/** Varias líneas en el tiempo. series: [{ date, ... }]; lines: [{ key: (p) => número, color, label, width }] */
+export function mountLineChart(el, series, lines) {
+  const data = series.map((p) => ({ ...p, d: parseDate(p.date) })).filter((p) => p.d);
+  return observe(el, () => {
+    const W = Math.max(280, el.clientWidth);
+    const H = el.clientWidth < 520 ? 190 : 240;
+    const pad = { t: 12, r: 8, b: 28, l: 40 };
+    const xs = data.map((p) => +p.d);
+    const all = data.flatMap((p) => lines.map((l) => l.key(p))).filter(Number.isFinite);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs);
+    let y0 = Math.min(...all), y1 = Math.max(...all);
+    const span = y1 - y0 || Math.abs(y1) * 0.1 || 1;
+    y0 -= span * 0.12; y1 += span * 0.12;
+    const ticks = niceTicks(y0, y1, 3).filter((v) => v >= y0 && v <= y1);
+    const sx = (x) => pad.l + ((x - x0) / (x1 - x0 || 1)) * (W - pad.l - pad.r);
+    const sy = (y) => pad.t + (1 - (y - y0) / (y1 - y0)) * (H - pad.t - pad.b);
+    const paths = lines.map((l) => {
+      const pts = data.filter((p) => Number.isFinite(l.key(p))).map((p) => ({ x: +sx(+p.d).toFixed(2), y: +sy(l.key(p)).toFixed(2) }));
+      return pts.length > 1 ? `<path d="${monotonePath(pts)}" fill="none" stroke="${l.color}" stroke-width="${l.width || 2.25}" stroke-linecap="round"/>` : '';
+    });
+    const months = [];
+    for (let d = new Date(data[0].d.getFullYear(), data[0].d.getMonth() + 1, 1); +d <= x1; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) months.push(d);
+    const step = Math.max(1, Math.ceil(months.length / Math.max(2, Math.floor((W - pad.l) / 70))));
+    const labels = months.filter((_, i) => i % step === 0).map((d) => `<text x="${sx(+d)}" y="${H - 8}" text-anchor="middle">${monthShort(d)}</text>`);
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${lines.map((l) => l.label).join(' y ')} en el tiempo">
+      ${ticks.map((v) => `<line class="grid" x1="${pad.l}" x2="${W - pad.r}" y1="${sy(v)}" y2="${sy(v)}"/><text class="ylab" x="${pad.l - 8}" y="${sy(v) + 4}" text-anchor="end">${shortMoney(v)}</text>`).join('')}
+      ${paths.join('')}
+      <g class="labels">${labels.join('')}</g>
+      <line class="cursor" y1="${pad.t}" y2="${H - pad.b}" x1="-10" x2="-10"/>
+    </svg><div class="tip" hidden></div>`;
+    const svgEl = el.querySelector('svg'); const tip = el.querySelector('.tip'); const cursor = el.querySelector('.cursor');
+    const move = (ev) => {
+      const r = svgEl.getBoundingClientRect();
+      const x = ((ev.clientX - r.left) / r.width) * W;
+      let best = 0;
+      data.forEach((p, i) => { if (Math.abs(sx(+p.d) - x) < Math.abs(sx(+data[best].d) - x)) best = i; });
+      const p = data[best]; const px = sx(+p.d);
+      cursor.setAttribute('x1', px); cursor.setAttribute('x2', px);
+      tip.hidden = false;
+      tip.innerHTML = `${lines.map((l) => `<span><i style="background:${l.color}"></i>${l.label}: <strong>${money(l.key(p))}</strong></span>`).join('')}<span>${p.live ? 'Hoy' : shortDate(p.d)}${p.demo ? ' · ejemplo' : ''}</span>`;
+      tip.style.left = `${Math.min(Math.max((px / W) * r.width, 90), r.width - 90)}px`;
+      tip.style.top = `${pad.t}px`;
+    };
+    svgEl.addEventListener('pointermove', move);
+    svgEl.addEventListener('pointerdown', move);
+    svgEl.addEventListener('pointerleave', () => { tip.hidden = true; cursor.setAttribute('x1', -10); cursor.setAttribute('x2', -10); });
+  });
+}
+
+/** Barras agrupadas por mes. series: [{ month: 'YYYY-MM', income, expense }] */
+export function mountBarChart(el, series, { selected } = {}) {
+  return observe(el, () => {
+    const W = Math.max(280, el.clientWidth);
+    const H = el.clientWidth < 520 ? 170 : 210;
+    const pad = { t: 10, r: 4, b: 26, l: 4 };
+    const max = Math.max(1, ...series.flatMap((s) => [s.income, s.expense]));
+    const slot = (W - pad.l - pad.r) / series.length;
+    const bw = Math.min(26, slot * 0.3);
+    const h = (v) => (v / max) * (H - pad.t - pad.b);
+    const floor = H - pad.b;
+    const bars = series.map((s, i) => {
+      const cx = pad.l + slot * i + slot / 2;
+      const d = new Date(`${s.month}-15T12:00:00`);
+      const dim = selected && s.month !== selected ? ' dim' : '';
+      return `<g class="bar-group${dim}" data-i="${i}">
+        <rect x="${cx - slot / 2}" y="0" width="${slot}" height="${H}" fill="transparent"/>
+        <rect class="bar-in" x="${cx - bw - 2}" y="${floor - h(s.income)}" width="${bw}" height="${Math.max(0, h(s.income))}" rx="${Math.min(6, bw / 3)}"/>
+        <rect class="bar-out" x="${cx + 2}" y="${floor - h(s.expense)}" width="${bw}" height="${Math.max(0, h(s.expense))}" rx="${Math.min(6, bw / 3)}"/>
+        <text x="${cx}" y="${H - 7}" text-anchor="middle">${monthShort(d)}</text>
+      </g>`;
+    });
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Ingresos y gastos por mes">
+      <line class="axis" x1="${pad.l}" x2="${W - pad.r}" y1="${floor}" y2="${floor}"/>${bars.join('')}</svg><div class="tip" hidden></div>`;
+    const tip = el.querySelector('.tip'); const svgEl = el.querySelector('svg');
+    el.querySelectorAll('.bar-group').forEach((g) => {
+      const show = () => {
+        const s = series[+g.dataset.i];
+        const r = svgEl.getBoundingClientRect();
+        tip.hidden = false;
+        tip.innerHTML = `<span><i class="in"></i>Ingresos: <strong>${money(s.income)}</strong></span><span><i class="out"></i>Gastos: <strong>${money(s.expense)}</strong></span><span>Balance: <strong>${money(s.income - s.expense)}</strong></span>`;
+        const cx = ((pad.l + slot * +g.dataset.i + slot / 2) / W) * r.width;
+        tip.style.left = `${Math.min(Math.max(cx, 90), r.width - 90)}px`;
+        tip.style.top = '0px';
+      };
+      g.addEventListener('pointerenter', show);
+      g.addEventListener('pointerdown', show);
+    });
+    svgEl.addEventListener('pointerleave', () => { tip.hidden = true; });
+  });
+}
+

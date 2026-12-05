@@ -27,6 +27,7 @@ export function render(model, ctx) {
         <button class="btn btn-primary" data-action="toggle-add-menu" aria-haspopup="menu" aria-expanded="${ctx.ui.addMenu ? 'true' : 'false'}">${icon('plus', 16)} Añadir</button>
         ${ctx.ui.addMenu ? `<div class="menu" role="menu">
           <button role="menuitem" data-action="add" data-collection="movements">${icon('receipt', 16)} Gasto</button>
+          <button role="menuitem" data-action="add" data-collection="movements" data-kind="income">${icon('income', 16)} Ingreso</button>
           <button role="menuitem" data-action="add" data-collection="assets">${icon('wallet', 16)} Activo</button>
           <button role="menuitem" data-action="add" data-collection="debts">${icon('debt', 16)} Deuda</button>
           <button role="menuitem" data-action="add" data-collection="subscriptions">${icon('repeat', 16)} Suscripción</button>

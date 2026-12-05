@@ -5,9 +5,9 @@ import { PriceService } from './prices/priceService.js';
 import { buildPortfolio } from './valuation.js';
 import { setBaseCurrency } from './ui/format.js';
 import { icon, LOGO } from './ui/icons.js';
-import { assetForm, debtForm, subscriptionForm, movementForm, settleOweDialog, paymentSheet, confirmDialog, authDialog, typedConfirm, e2eeDialog } from './ui/forms.js';
+import { assetForm, debtForm, subscriptionForm, movementForm, incomeForm, transferForm, tradeForm, settleOweDialog, paymentSheet, confirmDialog, authDialog, typedConfirm, e2eeDialog } from './ui/forms.js';
 import { parsePaymentQuery, accountForCard, paymentRef, findDuplicatePayment } from './movements.js';
-import { isoDate } from './dates.js';
+import { isoDate, addMonths } from './dates.js';
 import { syncInfo } from './ui/components.js';
 import { esc } from './ui/format.js';
 import { Account } from './sync/account.js';
@@ -17,6 +17,8 @@ import * as debtsView from './ui/views/debts.js';
 import * as movementsView from './ui/views/movements.js';
 import * as subsView from './ui/views/subscriptions.js';
 import * as settingsView from './ui/views/settings.js';
+import * as performanceView from './ui/views/performance.js';
+import * as flowView from './ui/views/flow.js';
 import { APP_NAME } from './config.js';
 
 const ROUTES = {
@@ -27,6 +29,9 @@ const ROUTES = {
   // En el móvil caben 5 pestañas: Deudas se abre desde Resumen.
   deudas: { label: 'Deudas', icon: 'debt', view: debtsView, mobile: false },
   ajustes: { label: 'Ajustes', icon: 'settings', view: settingsView, pref: true },
+  // Subsecciones: no salen en el menú; marcan su sección.
+  rendimiento: { label: 'Rendimiento', view: performanceView, parent: 'patrimonio' },
+  flujo: { label: 'Flujo mensual', view: flowView, parent: 'gastos' },
 };
 
 const state = store.load();
@@ -53,7 +58,7 @@ const route = () => {
 };
 
 function shell() {
-  const nav = (pref) => Object.entries(ROUTES).filter(([, r]) => !!r.pref === pref)
+  const nav = (pref) => Object.entries(ROUTES).filter(([, r]) => !r.parent && !!r.pref === pref)
     .map(([id, r]) => `<a href="#/${id}" data-route="${id}">${icon(r.icon, 19)}<span>${r.label}</span></a>`).join('');
   document.getElementById('app').innerHTML = `
     <aside class="sidebar">
@@ -65,7 +70,7 @@ function shell() {
       <a class="side-foot" id="side-foot" href="#/ajustes"></a>
     </aside>
     <main id="main" class="main" tabindex="-1"></main>
-    <nav class="tabbar" aria-label="Navegación">${Object.entries(ROUTES).filter(([, r]) => r.mobile !== false).map(([id, r]) => `<a href="#/${id}" data-route="${id}">${icon(r.icon, 21)}<span>${r.label}</span></a>`).join('')}</nav>
+    <nav class="tabbar" aria-label="Navegación">${Object.entries(ROUTES).filter(([, r]) => !r.parent && r.mobile !== false).map(([id, r]) => `<a href="#/${id}" data-route="${id}">${icon(r.icon, 21)}<span>${r.label}</span></a>`).join('')}</nav>
     <dialog id="modal" aria-modal="true"></dialog>`;
 }
 
@@ -122,7 +127,7 @@ function render() {
     lastHtml = html;
     lastRoute = id;
   }
-  document.querySelectorAll('[data-route]').forEach((a) => a.classList.toggle('active', a.dataset.route === id));
+  document.querySelectorAll('[data-route]').forEach((a) => a.classList.toggle('active', a.dataset.route === (ROUTES[id].parent || id)));
   document.title = `${ROUTES[id].label} · ${APP_NAME}`;
 }
 
@@ -149,8 +154,11 @@ function renderAccountChrome(acc) {
 
 // ---------- acciones ----------
 
-const forms = { assets: assetForm, debts: debtForm, subscriptions: subscriptionForm, movements: movementForm };
-const nouns = { assets: 'el activo', debts: 'la deuda', subscriptions: 'la suscripción', movements: 'el gasto' };
+// Movimientos: cada tipo tiene su formulario.
+const movementForms = { income: incomeForm, transfer: transferForm, buy: tradeForm, sell: tradeForm };
+const anyMovementForm = (m, ctx, opts = {}) => (movementForms[m?.type || opts.kind] || movementForm)(m, ctx, opts);
+const forms = { assets: assetForm, debts: debtForm, subscriptions: subscriptionForm, movements: anyMovementForm };
+const nouns = { assets: 'el activo', debts: 'la deuda', subscriptions: 'la suscripción', movements: 'el movimiento' };
 const formCtx = () => ({ state: store.get(), fx: prices.fx });
 
 /** Cambios con «Deshacer» (cobros y pagos marcados por error). */
@@ -208,7 +216,26 @@ function download(name, text) {
 
 const actions = {
   'toggle-add-menu': () => { ui.addMenu = !ui.addMenu; render(); },
-  add: (el) => { ui.addMenu = false; render(); forms[el.dataset.collection](null, formCtx()); },
+  add: (el) => { ui.addMenu = false; render(); forms[el.dataset.collection](null, formCtx(), { kind: el.dataset.kind }); },
+  trade: (el) => tradeForm(null, formCtx(), { assetId: el.dataset.id || null }),
+  'perf-range': (el) => { ui.perfRange = el.dataset.range; render(); },
+  'flow-span': (el) => { ui.flowSpan = Number(el.dataset.span) || 1; render(); },
+  'flow-month': (el) => {
+    const cur = ui.flowMonth || isoDate(new Date()).slice(0, 7);
+    const next = isoDate(addMonths(new Date(`${cur}-01T12:00:00`), Number(el.dataset.step), 1)).slice(0, 7);
+    if (next > isoDate(new Date()).slice(0, 7)) return;
+    ui.flowMonth = next;
+    render();
+  },
+  'pay-sub': (el) => {
+    const s = store.find('subscriptions', el.dataset.id);
+    if (!s) return;
+    movementForm(null, formCtx(), { prefill: {
+      merchant: s.name, amount: Number(s.amount), currency: s.currency || store.get().settings.baseCurrency,
+      date: el.dataset.date, chargeDate: el.dataset.date, subscriptionId: s.id, category: 'Suscripciones',
+      ...(s.demo ? { demo: true } : {}),
+    } });
+  },
   edit: (el) => forms[el.dataset.collection](store.find(el.dataset.collection, el.dataset.id), formCtx()),
   'settle-share': (el) => {
     const m = store.find('movements', el.dataset.id);

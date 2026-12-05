@@ -228,3 +228,19 @@ test('borrar la cuenta elimina también el anillo de claves', async () => {
   const { rows } = await server.db.query('select count(*)::int as n from public.keyrings where user_id = $1', [uid]);
   assert.equal(rows[0].n, 0);
 });
+
+test('ingresos, compras de inversión y costes de compra viajan cifrados entre dispositivos', async () => {
+  const uid = await server.createUser('e-finanzas@example.test');
+  const A = await device(uid);
+  await A.e2ee.enable(PASS);
+  A.store.upsert('assets', { id: 'inv1', kind: 'fund', name: 'Fondo ejemplo', valuation: 'manual', value: 1200, currency: 'EUR', costBasis: 1000 });
+  A.store.upsert('movements', { id: 'in1', type: 'income', merchant: 'Nómina ejemplo', category: 'Nómina', amount: 3450, currency: 'EUR', date: '2026-12-01' });
+  A.store.upsert('movements', { id: 'buy1', type: 'buy', assetId: 'inv1', amount: 300, currency: 'EUR', date: '2026-12-02' });
+  await A.sync();
+  assert.equal(A.engine.state, 'synced');
+  assert.doesNotMatch(await serverText(uid), /Nómina ejemplo|Fondo ejemplo|costBasis|3450|income|buy/);
+  const B = await device(uid);
+  await B.e2ee.unlock({ passphrase: PASS });
+  assert.equal(B.store.find('assets', 'inv1').costBasis, 1000);
+  assert.deepEqual(B.store.get().movements.map((m) => m.type).sort(), ['buy', 'income']);
+});

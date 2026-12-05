@@ -7,7 +7,8 @@ import { ASSET_KINDS, MARKET_KINDS, DEBT_KINDS, FREQUENCIES, toNumber } from '..
 import { providersFor, getProvider } from '../prices/providers/index.js';
 import { QUOTE_CURRENCIES } from '../config.js';
 import { isoDate, addMonths } from '../dates.js';
-import { splitShares, isPaymentAccount, accountDeltas, round2 } from '../movements.js';
+import { splitShares, isPaymentAccount, accountDeltas, round2, EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../movements.js';
+import { isInvestment, INVEST_KINDS, positionOf, hasCost } from '../investments.js';
 
 const dialog = () => document.getElementById('modal');
 
@@ -96,7 +97,12 @@ export function assetForm(asset, ctx) {
   const isEdit = !!asset;
   // Saldo actual = saldo fijado a mano + gastos y cobros apuntados después.
   const delta = asset ? accountDeltas(ctx.state.movements || [], [asset], ctx.fx).get(asset.id) || 0 : 0;
-  const shown = a.value == null || a.value === '' ? a.value : round2(toNumber(a.value) + delta);
+  // Inversiones: cantidad, valor y coste actuales = lo fijado a mano + compras y ventas posteriores.
+  const pos = asset && isInvestment(asset) ? positionOf(asset, ctx.state.movements || [], ctx.fx, base) : null;
+  const traded = !!pos?.trades.length;
+  const shown = pos ? (a.valuation === 'market' ? a.value : pos.value) : a.value == null || a.value === '' ? a.value : round2(toNumber(a.value) + delta);
+  const shownQty = pos && a.valuation === 'market' ? pos.quantity : a.quantity;
+  const shownCost = pos ? pos.cost : hasCost(a) ? toNumber(a.costBasis) : null;
 
   const body = `
     <div class="form-grid">
@@ -113,7 +119,7 @@ export function assetForm(asset, ctx) {
     <div data-show="market">
       <div class="form-grid">
         <label class="field"><span>Fuente de precio</span><select name="provider"></select><small data-provider-note></small></label>
-        <label class="field"><span>Cantidad que posees</span><input name="quantity" inputmode="decimal" value="${numVal(a.quantity)}" placeholder="Ej.: 0,25"></label>
+        <label class="field"><span>Cantidad que posees</span><input name="quantity" inputmode="decimal" value="${numVal(shownQty)}" placeholder="Ej.: 0,25"></label>
       </div>
       <label class="field"><span data-symbol-label>Símbolo</span>
         <div class="input-row"><input name="symbol" value="${esc(a.symbol || '')}" autocomplete="off" spellcheck="false"><button type="button" class="btn btn-ghost btn-sm" data-search>${icon('search', 15)} Buscar</button></div>
@@ -125,6 +131,11 @@ export function assetForm(asset, ctx) {
     <div data-show="manual" class="form-grid">
       <label class="field"><span>Valor actual</span><input name="value" inputmode="decimal" value="${numVal(shown)}" placeholder="Ej.: 12.500">${delta ? `<small>Incluye ${esc(money(delta, { decimals: 2, currency: a.currency || base }))} de gastos y cobros apuntados desde la última vez que fijaste el saldo. Si escribes el saldo real del banco, los anteriores quedan incluidos.</small>` : ''}</label>
       <label class="field"><span>Moneda</span><select name="currency">${currencyOptions(a.currency || base)}</select></label>
+    </div>
+    <div data-show="invest" class="cost-box">
+      <label class="field"><span>Coste de compra total en ${esc(base)} (opcional)</span><input name="costBasis" inputmode="decimal" value="${numVal(shownCost)}" placeholder="Ej.: 4.000">
+        <small>Lo que pagaste en total por lo que tienes ahora, comisiones incluidas. Sirve para calcular la ganancia. Si lo dejas vacío, la rentabilidad quedará pendiente y no se inventa.</small></label>
+      ${traded ? `<p class="footnote">Cantidad, valor y coste incluyen ${pos.trades.length} ${pos.trades.length === 1 ? 'compra o venta registrada' : 'compras y ventas registradas'}. Si los cambias aquí, pasan a ser el nuevo punto de partida.</p>` : ''}
     </div>
     <label class="field"><span>Nota (opcional)</span><input name="notes" value="${esc(a.notes || '')}" placeholder="Ej.: Banco, ubicación, broker donde lo tienes…"></label>
     ${a.demo ? '<p class="footnote">Este elemento es de demostración.</p>' : ''}`;
@@ -141,6 +152,7 @@ export function assetForm(asset, ctx) {
       d.querySelector('[data-show="market-kind"]').hidden = !marketKind;
       d.querySelector('[data-show="market"]').hidden = valuation !== 'market';
       d.querySelector('[data-show="manual"]').hidden = valuation === 'market';
+      d.querySelector('[data-show="invest"]').hidden = !INVEST_KINDS.includes(kind);
       const provs = providersFor(kind);
       const cur = providerSel.value || a.provider;
       providerSel.innerHTML = provs.map((p) => {
@@ -189,18 +201,35 @@ export function assetForm(asset, ctx) {
       const name = fd.get('name').trim();
       need(name, 'Pon un nombre al activo.');
       const item = { ...(asset || {}), kind, name, notes: fd.get('notes').trim(), valuation };
+      const invest = INVEST_KINDS.includes(kind);
+      const costText = invest ? fd.get('costBasis').trim() : '';
+      const cost = costText === '' ? null : toNumber(costText);
+      need(cost == null || cost >= 0, 'El coste de compra no puede ser negativo.');
+      const costChanged = invest && (cost ?? null) !== (shownCost ?? null);
+      const now = Date.now();
       if (valuation === 'market') {
         need(fd.get('symbol').trim(), 'Indica el símbolo del activo.');
-        need(toNumber(fd.get('quantity')) > 0, 'La cantidad debe ser mayor que cero.');
-        Object.assign(item, { provider: fd.get('provider'), symbol: fd.get('symbol').trim(), quantity: toNumber(fd.get('quantity')), quoteCurrency: fd.get('quoteCurrency') });
+        need(toNumber(fd.get('quantity')) >= 0 && fd.get('quantity').trim() !== '', 'Indica la cantidad que posees.');
+        need(toNumber(fd.get('quantity')) > 0 || traded, 'La cantidad debe ser mayor que cero.');
+        Object.assign(item, { provider: fd.get('provider'), symbol: fd.get('symbol').trim(), quoteCurrency: fd.get('quoteCurrency') });
+        const qty = toNumber(fd.get('quantity'));
+        // Las compras y ventas ya se suman solas: solo se fija de nuevo si cambias algo.
+        if (!asset || asset.valuation !== 'market' || qty !== shownQty || costChanged) {
+          Object.assign(item, { quantity: qty });
+          if (invest) Object.assign(item, { costBasis: cost, costCurrency: base, positionSetAt: now });
+        }
         delete item.value;
       } else {
         need(fd.get('value').trim() !== '', 'Indica el valor actual.');
         const value = toNumber(fd.get('value'));
         const currency = fd.get('currency');
         // Solo si cambias el saldo (o es nuevo) se fija de nuevo; si no, se mantienen los movimientos.
-        if (!asset || asset.valuation === 'market' || value !== shown || currency !== a.currency) Object.assign(item, { value, currency, valueSetAt: Date.now() });
+        if (!asset || asset.valuation === 'market' || value !== shown || currency !== a.currency || costChanged) {
+          Object.assign(item, { value, currency, valueSetAt: now });
+          if (invest) Object.assign(item, { costBasis: cost, costCurrency: base, positionSetAt: now });
+        }
       }
+      if (!invest) { delete item.costBasis; delete item.costCurrency; delete item.positionSetAt; }
       store.upsert('assets', item);
     });
   });
@@ -261,10 +290,10 @@ const accountOptions = (assets, cur, none = 'Ninguna (no descontar de una cuenta
   `<option value="">${esc(none)}</option>${assets.filter(isPaymentAccount).map((a) => `<option value="${esc(a.id)}" ${a.id === cur ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}`;
 
 /** Gasto: lo pagaste tú (y quizá compartido) o lo pagó otra persona por ti. */
-export function movementForm(mov, ctx, { focusShared = false } = {}) {
+export function movementForm(mov, ctx, { focusShared = false, prefill = null } = {}) {
   const st = ctx.state;
   const base = st.settings.baseCurrency;
-  const m = mov || { type: 'expense', currency: base, date: isoDate(new Date()), accountId: st.settings.payments?.accountId || '' };
+  const m = mov || { type: 'expense', currency: base, date: isoDate(new Date()), accountId: st.settings.payments?.accountId || '', ...(prefill || {}) };
   const oldShares = m.shares || [];
   const shared = oldShares.length > 0 || focusShared;
   const named = oldShares.map((s) => s.name).filter(Boolean);
@@ -278,6 +307,7 @@ export function movementForm(mov, ctx, { focusShared = false } = {}) {
       <label class="field"><span data-amount-label>Importe total</span><input name="amount" inputmode="decimal" value="${numVal(m.amount)}" placeholder="Ej.: 100"></label>
       <label class="field"><span>Moneda</span><select name="currency">${currencyOptions(m.currency || base)}</select></label>
       <label class="field"><span>Fecha</span><input type="date" name="date" value="${esc(m.date || isoDate(new Date()))}"></label>
+      <label class="field"><span>Categoría</span><select name="category">${categoryOptions(EXPENSE_CATEGORIES, st.movements, ['expense', 'owe'], m.category)}</select></label>
     </div>
     <div data-show="expense">
       <label class="field"><span>Pagado con</span><select name="accountId">${accountOptions(st.assets, m.accountId)}</select>
@@ -301,9 +331,10 @@ export function movementForm(mov, ctx, { focusShared = false } = {}) {
       <label class="field"><span>Se lo devolveré desde</span><select name="settleAccountId">${accountOptions(st.assets, m.settleAccountId || st.settings.payments?.accountId, 'Ya veré (lo eliges al pagar)')}</select></label>
     </div>
     <label class="field"><span>Nota (opcional)</span><input name="notes" value="${esc(m.notes || '')}"></label>
-    ${m.source === 'applepay' ? '<p class="footnote">Apuntado automáticamente por el atajo de Apple Pay.</p>' : ''}`;
+    ${m.source === 'applepay' ? '<p class="footnote">Apuntado automáticamente por el atajo de Apple Pay.</p>' : ''}
+    ${m.subscriptionId ? '<p class="footnote">Pago de una suscripción: cuenta como gasto desde que lo registras.</p>' : ''}`;
 
-  open(shell(mov ? 'Editar gasto' : 'Nuevo gasto', body), (d) => {
+  open(shell(mov ? 'Editar gasto' : prefill ? 'Registrar pago' : 'Nuevo gasto', body), (d) => {
     const f = d.querySelector('form');
     const preview = d.querySelector('.split-preview');
     const names = () => f.elements.names.value.split(',').map((x) => x.trim()).filter(Boolean);
@@ -344,7 +375,7 @@ export function movementForm(mov, ctx, { focusShared = false } = {}) {
       const amount = toNumber(fd.get('amount'));
       need(amount > 0, 'El importe debe ser mayor que cero.');
       need(fd.get('date'), 'Indica la fecha.');
-      const item = { ...(mov || {}), type, merchant: fd.get('merchant').trim(), amount: round2(amount), currency: fd.get('currency'), date: fd.get('date'), notes: fd.get('notes').trim() };
+      const item = { ...(mov || prefill || {}), type, merchant: fd.get('merchant').trim(), amount: round2(amount), currency: fd.get('currency'), date: fd.get('date'), category: fd.get('category') || '', notes: fd.get('notes').trim() };
       if (!item.at) item.at = Date.now();
       if (type === 'owe') {
         need(fd.get('person').trim(), 'Indica quién lo pagó.');
@@ -363,6 +394,140 @@ export function movementForm(mov, ctx, { focusShared = false } = {}) {
         delete item.person; delete item.settleAccountId; delete item.settledAt;
       }
       store.upsert('movements', item);
+    });
+  });
+}
+
+const categoryOptions = (defaults, movements = [], types, cur) => {
+  const used = movements.filter((x) => types.includes(x.type || 'expense')).map((x) => x.category).filter(Boolean);
+  const all = [...new Set([...defaults, ...used, ...(cur ? [cur] : [])])];
+  return `<option value="">Sin categoría</option>${all.map((c) => `<option ${c === cur ? 'selected' : ''}>${esc(c)}</option>`).join('')}`;
+};
+
+/** Ingreso manual: entra en la cuenta elegida con la misma regla que los gastos. */
+export function incomeForm(mov, ctx) {
+  const st = ctx.state;
+  const base = st.settings.baseCurrency;
+  const m = mov || { type: 'income', currency: base, date: isoDate(new Date()), accountId: st.settings.payments?.accountId || '' };
+  const body = `
+    <div class="form-grid">
+      <label class="field"><span>Concepto</span><input name="merchant" value="${esc(m.merchant || '')}" placeholder="Ej.: Nómina, Venta de la bici"></label>
+      <label class="field"><span>Importe</span><input name="amount" inputmode="decimal" value="${numVal(m.amount)}" placeholder="Ej.: 1.850"></label>
+      <label class="field"><span>Moneda</span><select name="currency">${currencyOptions(m.currency || base)}</select></label>
+      <label class="field"><span>Fecha</span><input type="date" name="date" value="${esc(m.date || isoDate(new Date()))}"></label>
+      <label class="field"><span>Categoría</span><select name="category">${categoryOptions(INCOME_CATEGORIES, st.movements, ['income'], m.category)}</select></label>
+      <label class="field"><span>Cuenta</span><select name="accountId">${accountOptions(st.assets, m.accountId, 'Ninguna (no sumar a una cuenta)')}</select></label>
+    </div>
+    <p class="footnote">Se suma al saldo de esa cuenta. Si después escribes a mano el saldo real del banco, este ingreso queda incluido en él.</p>
+    <label class="field"><span>Nota (opcional)</span><input name="notes" value="${esc(m.notes || '')}"></label>`;
+  open(shell(mov ? 'Editar ingreso' : 'Nuevo ingreso', body), (d) => bindSubmit(d, (fd) => {
+    const amount = toNumber(fd.get('amount'));
+    need(fd.get('merchant').trim(), 'Indica el concepto.');
+    need(amount > 0, 'El importe debe ser mayor que cero.');
+    need(fd.get('date'), 'Indica la fecha.');
+    store.upsert('movements', {
+      ...(mov || {}), type: 'income', merchant: fd.get('merchant').trim(), amount: round2(amount), currency: fd.get('currency'),
+      date: fd.get('date'), category: fd.get('category') || '', accountId: fd.get('accountId') || null, notes: fd.get('notes').trim(),
+      at: mov?.at || Date.now(),
+    });
+  }));
+}
+
+/** Traspaso entre tus cuentas: no es ingreso ni gasto. */
+export function transferForm(mov, ctx) {
+  const st = ctx.state;
+  const base = st.settings.baseCurrency;
+  const m = mov || { type: 'transfer', currency: base, date: isoDate(new Date()) };
+  const body = `
+    <div class="form-grid">
+      <label class="field"><span>Desde</span><select name="fromAccountId">${accountOptions(st.assets, m.fromAccountId, 'Elige una cuenta')}</select></label>
+      <label class="field"><span>A</span><select name="toAccountId">${accountOptions(st.assets, m.toAccountId, 'Elige una cuenta')}</select></label>
+      <label class="field"><span>Importe</span><input name="amount" inputmode="decimal" value="${numVal(m.amount)}" placeholder="Ej.: 500"></label>
+      <label class="field"><span>Fecha</span><input type="date" name="date" value="${esc(m.date || isoDate(new Date()))}"></label>
+    </div>
+    <label class="field"><span>Nota (opcional)</span><input name="notes" value="${esc(m.notes || '')}"></label>
+    <p class="footnote">Mueve dinero entre tus cuentas. No cuenta como ingreso ni como gasto.</p>`;
+  open(shell(mov ? 'Editar traspaso' : 'Nuevo traspaso', body), (d) => bindSubmit(d, (fd) => {
+    const from = fd.get('fromAccountId');
+    const to = fd.get('toAccountId');
+    const amount = toNumber(fd.get('amount'));
+    need(from && to, 'Elige las dos cuentas.');
+    need(from !== to, 'Las cuentas de origen y destino deben ser distintas.');
+    need(amount > 0, 'El importe debe ser mayor que cero.');
+    const fromAcc = st.assets.find((a) => a.id === from);
+    store.upsert('movements', {
+      ...(mov || {}), type: 'transfer', fromAccountId: from, toAccountId: to, amount: round2(amount), currency: fromAcc?.currency || base,
+      date: fd.get('date') || isoDate(new Date()), notes: fd.get('notes').trim(), merchant: 'Traspaso', at: mov?.at || Date.now(),
+    });
+  }));
+}
+
+/** Compra o venta de una inversión: mueve dinero entre una cuenta y la inversión. No es gasto. */
+export function tradeForm(mov, ctx, { assetId = null } = {}) {
+  const st = ctx.state;
+  const base = st.settings.baseCurrency;
+  const invs = st.assets.filter(isInvestment);
+  if (!invs.length) {
+    confirmDialog({ title: 'No hay inversiones', text: 'Primero añade la inversión (acción, fondo o cripto) en Patrimonio. Después podrás registrar sus compras y ventas.', confirm: 'Entendido', cancel: 'Cerrar', danger: false });
+    return;
+  }
+  const m = mov || { type: 'buy', assetId: assetId || invs[0].id, currency: base, date: isoDate(new Date()), accountId: st.settings.payments?.accountId || '' };
+  const others = (st.movements || []).filter((x) => x.id !== m.id);
+  const body = `
+    <div class="segmented wide" role="radiogroup" aria-label="Operación">
+      <label><input type="radio" name="type" value="buy" ${m.type !== 'sell' ? 'checked' : ''}><span>Compra</span></label>
+      <label><input type="radio" name="type" value="sell" ${m.type === 'sell' ? 'checked' : ''}><span>Venta</span></label>
+    </div>
+    <div class="form-grid">
+      <label class="field"><span>Inversión</span><select name="assetId">${invs.map((a) => `<option value="${esc(a.id)}" ${a.id === m.assetId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+      <label class="field" data-show="qty"><span>Cantidad</span><input name="quantity" inputmode="decimal" value="${numVal(m.quantity)}" placeholder="Ej.: 0,05"></label>
+      <label class="field"><span data-amount-label>Importe pagado</span><input name="amount" inputmode="decimal" value="${numVal(m.amount)}" placeholder="Ej.: 1.000"><small>Total con comisiones.</small></label>
+      <label class="field"><span>Moneda</span><select name="currency">${currencyOptions(m.currency || base)}</select></label>
+      <label class="field"><span>Fecha</span><input type="date" name="date" value="${esc(m.date || isoDate(new Date()))}"></label>
+      <label class="field"><span data-account-label>Pagado desde</span><select name="accountId">${accountOptions(st.assets, m.accountId, 'Ninguna cuenta')}</select></label>
+    </div>
+    <p class="split-preview" aria-live="polite"></p>
+    <label class="field"><span>Nota (opcional)</span><input name="notes" value="${esc(m.notes || '')}"></label>
+    <p class="footnote">No cuenta como gasto ni como ingreso: el dinero pasa de tu cuenta a la inversión (o al revés). La cantidad y el coste de la inversión se actualizan solos.</p>`;
+  open(shell(mov ? 'Editar operación' : 'Compra o venta', body), (d) => {
+    const f = d.querySelector('form');
+    const preview = d.querySelector('.split-preview');
+    const current = () => {
+      const a = invs.find((x) => x.id === f.elements.assetId.value);
+      return { a, pos: positionOf(a, others, ctx.fx, base) };
+    };
+    const sync = () => {
+      const sell = f.elements.type.value === 'sell';
+      const { a, pos } = current();
+      const market = a.valuation === 'market';
+      d.querySelector('[data-show="qty"]').hidden = !market;
+      d.querySelector('[data-amount-label]').textContent = sell ? 'Importe cobrado' : 'Importe pagado';
+      d.querySelector('[data-account-label]').textContent = sell ? 'Cobrado en' : 'Pagado desde';
+      const fmt = (v) => money(v, { decimals: 2, currency: base });
+      const have = market ? `Tienes ${number(pos.quantity)} ${esc(a.symbol || 'uds')}` : `Valor actual ${fmt(pos.value)}`;
+      const cost = pos.cost == null ? 'coste desconocido (rentabilidad pendiente)' : `coste ${fmt(pos.cost)}`;
+      const q = toNumber(f.elements.quantity.value);
+      const amt = toNumber(f.elements.amount.value);
+      const unit = market && q > 0 && amt > 0 ? ` · ${money(amt / q, { decimals: 2, currency: f.elements.currency.value })} por unidad` : '';
+      preview.innerHTML = `${have} · ${cost}${unit}`;
+    };
+    f.addEventListener('input', sync);
+    f.addEventListener('change', sync);
+    sync();
+    bindSubmit(d, (fd) => {
+      const type = fd.get('type');
+      const { a, pos } = current();
+      const market = a.valuation === 'market';
+      const amount = toNumber(fd.get('amount'));
+      const quantity = market ? toNumber(fd.get('quantity')) : null;
+      need(amount > 0, 'El importe debe ser mayor que cero.');
+      if (market) need(quantity > 0, 'Indica la cantidad.');
+      if (type === 'sell' && market) need(quantity <= pos.quantity + 1e-9, `No puedes vender más de lo que tienes (${number(pos.quantity)}).`);
+      store.upsert('movements', {
+        ...(mov || {}), type, assetId: a.id, amount: round2(amount), currency: fd.get('currency'),
+        quantity: market ? quantity : null, date: fd.get('date') || isoDate(new Date()),
+        accountId: fd.get('accountId') || null, notes: fd.get('notes').trim(), merchant: a.name, at: mov?.at || Date.now(),
+      });
     });
   });
 }
