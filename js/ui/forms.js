@@ -2,11 +2,12 @@
 
 import * as store from '../store.js';
 import { icon } from './icons.js';
-import { esc, number } from './format.js';
+import { esc, number, money } from './format.js';
 import { ASSET_KINDS, MARKET_KINDS, DEBT_KINDS, FREQUENCIES, toNumber } from '../valuation.js';
 import { providersFor, getProvider } from '../prices/providers/index.js';
 import { QUOTE_CURRENCIES } from '../config.js';
 import { isoDate, addMonths } from '../dates.js';
+import { splitShares, isPaymentAccount, accountDeltas, round2 } from '../movements.js';
 
 const dialog = () => document.getElementById('modal');
 
@@ -14,7 +15,7 @@ function open(html, onMount) {
   const d = dialog();
   d.innerHTML = html;
   if (!d.open) d.showModal();
-  d.querySelector('[data-close]')?.addEventListener('click', () => d.close());
+  d.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => d.close()));
   onMount?.(d);
   d.querySelector('input:not([type=hidden]), select')?.focus();
 }
@@ -54,6 +55,9 @@ export function assetForm(asset, ctx) {
   const base = ctx.state.settings.baseCurrency;
   const a = asset || { kind: 'bank', valuation: 'manual', currency: base };
   const isEdit = !!asset;
+  // Saldo actual = saldo fijado a mano + gastos y cobros apuntados después.
+  const delta = asset ? accountDeltas(ctx.state.movements || [], [asset], ctx.fx).get(asset.id) || 0 : 0;
+  const shown = a.value == null || a.value === '' ? a.value : round2(toNumber(a.value) + delta);
 
   const body = `
     <div class="form-grid">
@@ -80,7 +84,7 @@ export function assetForm(asset, ctx) {
       <label class="field" data-show="quote-currency"><span>Moneda en que cotiza</span><select name="quoteCurrency">${currencyOptions(a.quoteCurrency || 'USD')}</select><small>Este proveedor no indica la moneda; se convierte a ${base} con el tipo del BCE.</small></label>
     </div>
     <div data-show="manual" class="form-grid">
-      <label class="field"><span>Valor actual</span><input name="value" inputmode="decimal" value="${numVal(a.value)}" placeholder="Ej.: 12.500"></label>
+      <label class="field"><span>Valor actual</span><input name="value" inputmode="decimal" value="${numVal(shown)}" placeholder="Ej.: 12.500">${delta ? `<small>Incluye ${esc(money(delta, { decimals: 2, currency: a.currency || base }))} de gastos y cobros apuntados desde la última vez que fijaste el saldo. Si escribes el saldo real del banco, los anteriores quedan incluidos.</small>` : ''}</label>
       <label class="field"><span>Moneda</span><select name="currency">${currencyOptions(a.currency || base)}</select></label>
     </div>
     <label class="field"><span>Nota (opcional)</span><input name="notes" value="${esc(a.notes || '')}" placeholder="Ej.: Banco, ubicación, broker donde lo tienes…"></label>
@@ -153,7 +157,10 @@ export function assetForm(asset, ctx) {
         delete item.value;
       } else {
         need(fd.get('value').trim() !== '', 'Indica el valor actual.');
-        Object.assign(item, { value: toNumber(fd.get('value')), currency: fd.get('currency') });
+        const value = toNumber(fd.get('value'));
+        const currency = fd.get('currency');
+        // Solo si cambias el saldo (o es nuevo) se fija de nuevo; si no, se mantienen los movimientos.
+        if (!asset || asset.valuation === 'market' || value !== shown || currency !== a.currency) Object.assign(item, { value, currency, valueSetAt: Date.now() });
       }
       store.upsert('assets', item);
     });
@@ -207,6 +214,153 @@ export function subscriptionForm(sub, ctx) {
     need(fd.get('nextDate'), 'Indica la fecha del próximo cobro.');
     store.upsert('subscriptions', { ...(sub || {}), name, category: fd.get('category').trim(), amount: toNumber(fd.get('amount')), currency: fd.get('currency'), frequency: fd.get('frequency'), nextDate: fd.get('nextDate'), active: fd.get('active') === 'on' });
   }));
+}
+
+// ---------- Gastos ----------
+
+const accountOptions = (assets, cur, none = 'Ninguna (no descontar de una cuenta)') =>
+  `<option value="">${esc(none)}</option>${assets.filter(isPaymentAccount).map((a) => `<option value="${esc(a.id)}" ${a.id === cur ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}`;
+
+/** Gasto: lo pagaste tú (y quizá compartido) o lo pagó otra persona por ti. */
+export function movementForm(mov, ctx, { focusShared = false } = {}) {
+  const st = ctx.state;
+  const base = st.settings.baseCurrency;
+  const m = mov || { type: 'expense', currency: base, date: isoDate(new Date()), accountId: st.settings.payments?.accountId || '' };
+  const oldShares = m.shares || [];
+  const shared = oldShares.length > 0 || focusShared;
+  const named = oldShares.map((s) => s.name).filter(Boolean);
+  const body = `
+    <div class="segmented wide" role="radiogroup" aria-label="Quién pagó">
+      <label><input type="radio" name="type" value="expense" ${m.type !== 'owe' ? 'checked' : ''}><span>Lo pagué yo</span></label>
+      <label><input type="radio" name="type" value="owe" ${m.type === 'owe' ? 'checked' : ''}><span>Lo pagó otra persona</span></label>
+    </div>
+    <div class="form-grid">
+      <label class="field"><span>Concepto</span><input name="merchant" value="${esc(m.merchant || '')}" placeholder="Ej.: Cena, Supermercado"></label>
+      <label class="field"><span data-amount-label>Importe total</span><input name="amount" inputmode="decimal" value="${numVal(m.amount)}" placeholder="Ej.: 100"></label>
+      <label class="field"><span>Moneda</span><select name="currency">${currencyOptions(m.currency || base)}</select></label>
+      <label class="field"><span>Fecha</span><input type="date" name="date" value="${esc(m.date || isoDate(new Date()))}"></label>
+    </div>
+    <div data-show="expense">
+      <label class="field"><span>Pagado con</span><select name="accountId">${accountOptions(st.assets, m.accountId)}</select>
+        <small>Se descuenta de esa cuenta. Solo aparecen cuentas bancarias y efectivo con valor manual.</small></label>
+      <label class="check"><input type="checkbox" name="shared" ${shared ? 'checked' : ''}> Es compartido: pagué por más gente</label>
+      <div data-show="shared" class="shared-box">
+        <div class="segmented wide" role="radiogroup" aria-label="Cómo se reparte">
+          <label><input type="radio" name="split" value="equal" ${!shared || !oldShares.length ? 'checked' : ''}><span>A partes iguales</span></label>
+          <label><input type="radio" name="split" value="mine" ${oldShares.length ? 'checked' : ''}><span>Sé cuál es mi parte</span></label>
+        </div>
+        <div class="form-grid">
+          <label class="field" data-show="equal"><span>Sois (contándote a ti)</span><input name="people" inputmode="numeric" value="${named.length ? named.length + 1 : ''}" placeholder="Ej.: 5"></label>
+          <label class="field" data-show="mine"><span>Mi parte</span><input name="mine" inputmode="decimal" value="${oldShares.length ? numVal(m.myShare) : ''}" placeholder="Ej.: 20"></label>
+          <label class="field"><span>Quién te lo debe (opcional)</span><input name="names" value="${esc(named.join(', '))}" placeholder="Ej.: Ana, Luis, Eva, Leo"><small>Separados por comas. Así sabrás a quién reclamar cada parte.</small></label>
+        </div>
+        <p class="split-preview" aria-live="polite"></p>
+      </div>
+    </div>
+    <div data-show="owe" class="form-grid">
+      <label class="field"><span>Quién lo pagó</span><input name="person" value="${esc(m.person || '')}" placeholder="Ej.: Luis"></label>
+      <label class="field"><span>Se lo devolveré desde</span><select name="settleAccountId">${accountOptions(st.assets, m.settleAccountId || st.settings.payments?.accountId, 'Ya veré (lo eliges al pagar)')}</select></label>
+    </div>
+    <label class="field"><span>Nota (opcional)</span><input name="notes" value="${esc(m.notes || '')}"></label>
+    ${m.source === 'applepay' ? '<p class="footnote">Apuntado automáticamente por el atajo de Apple Pay.</p>' : ''}`;
+
+  open(shell(mov ? 'Editar gasto' : 'Nuevo gasto', body), (d) => {
+    const f = d.querySelector('form');
+    const preview = d.querySelector('.split-preview');
+    const names = () => f.elements.names.value.split(',').map((x) => x.trim()).filter(Boolean);
+    const compute = () => {
+      const split = f.elements.split.value;
+      return splitShares(f.elements.amount.value, split === 'mine'
+        ? { mine: f.elements.mine.value, names: names() }
+        : { people: f.elements.people.value || (names().length ? names().length + 1 : ''), names: names() });
+    };
+    const sync = () => {
+      const owe = f.elements.type.value === 'owe';
+      d.querySelector('[data-show="expense"]').hidden = owe;
+      d.querySelector('[data-show="owe"]').hidden = !owe;
+      d.querySelector('[data-amount-label]').textContent = owe ? 'Lo que le debes (tu parte)' : 'Importe total';
+      const isShared = f.elements.shared.checked;
+      d.querySelector('[data-show="shared"]').hidden = !isShared;
+      const mine = f.elements.split.value === 'mine';
+      d.querySelector('[data-show="equal"]').hidden = mine;
+      d.querySelector('[data-show="mine"]').hidden = !mine;
+      if (owe || !isShared) return;
+      const cur = f.elements.currency.value;
+      const fmt = (v) => money(v, { decimals: 2, currency: cur });
+      try {
+        const r = compute();
+        const owed = r.shares.reduce((s, x) => s + x.amount, 0);
+        preview.innerHTML = `Tu gasto: <strong>${fmt(r.myShare)}</strong> · Te deben: <strong>${fmt(round2(owed))}</strong>${r.shares.length ? ` <span class="muted">(${r.shares.map((s) => `${esc(s.name || 'Sin nombre')} ${fmt(s.amount)}`).join(' · ')})</span>` : ''}`;
+      } catch (e) {
+        preview.innerHTML = `<span class="muted">${esc(e.message)}</span>`;
+      }
+    };
+    f.addEventListener('input', sync);
+    f.addEventListener('change', sync);
+    sync();
+    if (focusShared) f.elements.people.focus();
+
+    bindSubmit(d, (fd) => {
+      const type = fd.get('type');
+      const amount = toNumber(fd.get('amount'));
+      need(amount > 0, 'El importe debe ser mayor que cero.');
+      need(fd.get('date'), 'Indica la fecha.');
+      const item = { ...(mov || {}), type, merchant: fd.get('merchant').trim(), amount: round2(amount), currency: fd.get('currency'), date: fd.get('date'), notes: fd.get('notes').trim() };
+      if (!item.at) item.at = Date.now();
+      if (type === 'owe') {
+        need(fd.get('person').trim(), 'Indica quién lo pagó.');
+        Object.assign(item, { person: fd.get('person').trim(), settleAccountId: fd.get('settleAccountId') || null, settledAt: mov?.type === 'owe' ? mov.settledAt || null : null });
+        delete item.accountId; delete item.myShare; delete item.shares;
+      } else {
+        let myShare = round2(amount);
+        let shares = [];
+        if (fd.get('shared') === 'on') ({ myShare, shares } = compute());
+        // Conserva lo ya cobrado (por nombre o, sin nombre, por posición).
+        shares.forEach((s, i) => {
+          const old = oldShares.find((o) => o.name && o.name.toLowerCase() === s.name.toLowerCase()) || (!s.name ? oldShares[i] : null);
+          if (old) { s.id = old.id; s.settledAt = old.settledAt || null; }
+        });
+        Object.assign(item, { accountId: fd.get('accountId') || null, myShare, shares });
+        delete item.person; delete item.settleAccountId; delete item.settledAt;
+      }
+      store.upsert('movements', item);
+    });
+  });
+}
+
+/** Marcar como pagado lo que debes: elige la cuenta de la que sale. */
+export function settleOweDialog(mov, ctx) {
+  const st = ctx.state;
+  const body = `
+    <p>Vas a marcar como devuelto <strong>${esc(money(toNumber(mov.amount), { decimals: 2, currency: mov.currency || st.settings.baseCurrency }))}</strong> a <strong>${esc(mov.person || 'otra persona')}</strong>${mov.merchant ? ` (${esc(mov.merchant)})` : ''}.</p>
+    <label class="field"><span>Sale de</span><select name="account">${accountOptions(st.assets, mov.settleAccountId || st.settings.payments?.accountId)}</select></label>`;
+  open(shell('Marcar como pagado', body, { submit: 'Marcar pagado' }), (d) => bindSubmit(d, (fd) => {
+    store.upsert('movements', { ...mov, settleAccountId: fd.get('account') || null, settledAt: Date.now() });
+  }));
+}
+
+/** Hoja que aparece al llegar un pago de Apple Pay. */
+export function paymentSheet(mov, ctx, { duplicate = false, onShared, onUndo } = {}) {
+  const st = ctx.state;
+  const acc = st.assets.find((a) => a.id === mov.accountId);
+  const amount = money(toNumber(mov.amount), { decimals: 2, currency: mov.currency || st.settings.baseCurrency });
+  open(`<form method="dialog" class="sheet sheet-sm">
+    <header class="sheet-head"><h2>${duplicate ? 'Este pago ya estaba apuntado' : 'Pago apuntado'}</h2><button type="button" class="icon-btn" data-close aria-label="Cerrar">${icon('x', 18)}</button></header>
+    <div class="sheet-body">
+      <div class="pay-card"><p class="pay-amount">${esc(amount)}</p><p class="row-title">${esc(mov.merchant || 'Sin comercio')}</p></div>
+      <p class="muted">${acc ? `Descontado de <strong>${esc(acc.name)}</strong>.` : 'No se ha descontado de ninguna cuenta. Elige una cuenta por defecto en Ajustes › Pagos con Apple Pay.'}</p>
+      <p class="muted">¿Pagaste por más gente? Indícalo y el resto aparecerá en «Te deben».</p>
+    </div>
+    <footer class="sheet-foot">
+      ${duplicate ? '' : `<button type="button" class="btn btn-ghost" data-undo>${icon('undo', 15)} Deshacer</button>`}
+      <button type="button" class="btn btn-ghost" data-shared>${icon('users', 15)} Es compartido…</button>
+      <button type="button" class="btn btn-primary" data-close>Listo</button>
+    </footer>
+  </form>`, (d) => {
+    d.querySelector('[data-shared]').addEventListener('click', () => onShared?.());
+    d.querySelector('[data-undo]')?.addEventListener('click', () => { d.close(); onUndo?.(); });
+    d.querySelector('[data-close]:not(.icon-btn)')?.focus();
+  });
 }
 
 // ---------- Confirmación ----------

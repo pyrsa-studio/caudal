@@ -5,13 +5,16 @@ import { PriceService } from './prices/priceService.js';
 import { buildPortfolio } from './valuation.js';
 import { setBaseCurrency } from './ui/format.js';
 import { icon, LOGO } from './ui/icons.js';
-import { assetForm, debtForm, subscriptionForm, confirmDialog, authDialog, typedConfirm, e2eeDialog } from './ui/forms.js';
+import { assetForm, debtForm, subscriptionForm, movementForm, settleOweDialog, paymentSheet, confirmDialog, authDialog, typedConfirm, e2eeDialog } from './ui/forms.js';
+import { parsePaymentQuery, accountForCard, paymentRef, findDuplicatePayment } from './movements.js';
+import { isoDate } from './dates.js';
 import { syncInfo } from './ui/components.js';
 import { esc } from './ui/format.js';
 import { Account } from './sync/account.js';
 import * as dashboard from './ui/views/dashboard.js';
 import * as assetsView from './ui/views/assets.js';
 import * as debtsView from './ui/views/debts.js';
+import * as movementsView from './ui/views/movements.js';
 import * as subsView from './ui/views/subscriptions.js';
 import * as settingsView from './ui/views/settings.js';
 import { APP_NAME } from './config.js';
@@ -19,8 +22,10 @@ import { APP_NAME } from './config.js';
 const ROUTES = {
   resumen: { label: 'Resumen', icon: 'home', view: dashboard },
   patrimonio: { label: 'Patrimonio', icon: 'wallet', view: assetsView },
+  gastos: { label: 'Gastos', icon: 'receipt', view: movementsView },
   suscripciones: { label: 'Suscripciones', icon: 'repeat', view: subsView },
-  deudas: { label: 'Deudas', icon: 'debt', view: debtsView },
+  // En el móvil caben 5 pestañas: Deudas se abre desde Resumen.
+  deudas: { label: 'Deudas', icon: 'debt', view: debtsView, mobile: false },
   ajustes: { label: 'Ajustes', icon: 'settings', view: settingsView, pref: true },
 };
 
@@ -37,9 +42,14 @@ const account = new Account({
 const ui = { range: '12m', addMenu: false, tests: {} };
 let cleanup = null;
 
+// La dirección puede llevar datos: #/pago?importe=…&comercio=…
+const hashParts = () => {
+  const [path, query = ''] = location.hash.replace(/^#\/?/, '').split('?');
+  return { path, query };
+};
 const route = () => {
-  const r = location.hash.replace(/^#\/?/, '');
-  return ROUTES[r] ? r : 'resumen';
+  const r = hashParts().path;
+  return ROUTES[r] ? r : r === 'pago' ? 'gastos' : 'resumen';
 };
 
 function shell() {
@@ -55,7 +65,7 @@ function shell() {
       <a class="side-foot" id="side-foot" href="#/ajustes"></a>
     </aside>
     <main id="main" class="main" tabindex="-1"></main>
-    <nav class="tabbar" aria-label="Navegación">${Object.entries(ROUTES).map(([id, r]) => `<a href="#/${id}" data-route="${id}">${icon(r.icon, 21)}<span>${r.label}</span></a>`).join('')}</nav>
+    <nav class="tabbar" aria-label="Navegación">${Object.entries(ROUTES).filter(([, r]) => r.mobile !== false).map(([id, r]) => `<a href="#/${id}" data-route="${id}">${icon(r.icon, 21)}<span>${r.label}</span></a>`).join('')}</nav>
     <dialog id="modal" aria-modal="true"></dialog>`;
 }
 
@@ -108,8 +118,55 @@ function renderAccountChrome(acc) {
 
 // ---------- acciones ----------
 
-const forms = { assets: assetForm, debts: debtForm, subscriptions: subscriptionForm };
-const nouns = { assets: 'el activo', debts: 'la deuda', subscriptions: 'la suscripción' };
+const forms = { assets: assetForm, debts: debtForm, subscriptions: subscriptionForm, movements: movementForm };
+const nouns = { assets: 'el activo', debts: 'la deuda', subscriptions: 'la suscripción', movements: 'el gasto' };
+const formCtx = () => ({ state: store.get(), fx: prices.fx });
+
+/** Cambios con «Deshacer» (cobros y pagos marcados por error). */
+function withUndo(label, before) {
+  ui.undo = { label, item: structuredClone(before) };
+  clearTimeout(ui.undoTimer);
+  ui.undoTimer = setTimeout(() => { ui.undo = null; render(); }, 12000);
+}
+
+// ---------- Apple Pay: el atajo abre #/pago?importe=…&comercio=…&tarjeta=… ----------
+
+function handlePayment() {
+  const { path, query } = hashParts();
+  if (path !== 'pago') return;
+  const acc = account.status();
+  // Con cuenta, esperar a que se cargue su espacio (si no, iría al de «sin cuenta»).
+  if (!acc.ready) return;
+  history.replaceState(null, '', `${location.pathname}${location.search}#/gastos`);
+  const p = parsePaymentQuery(query);
+  if (!(p.amount > 0)) {
+    confirmDialog({ title: 'No se pudo apuntar el pago', text: 'El atajo no ha enviado un importe válido. Revisa en Ajustes › Pagos con Apple Pay que la dirección incluye <code>importe=</code> con la variable «Importe».', confirm: 'Entendido', cancel: 'Cerrar', danger: false });
+    render();
+    return;
+  }
+  const s = store.get();
+  const ref = paymentRef(p);
+  const existing = findDuplicatePayment(s.movements, p);
+  let mov = existing;
+  if (!existing) {
+    const id = crypto.randomUUID();
+    store.upsert('movements', {
+      id, type: 'expense', source: 'applepay', ref,
+      merchant: p.merchant || 'Pago con Apple Pay', card: p.card || '',
+      amount: p.amount, currency: p.currency || s.settings.baseCurrency,
+      date: isoDate(new Date()), at: Date.now(),
+      accountId: accountForCard(s.assets, p.card, s.settings.payments?.accountId),
+      myShare: p.amount, shares: [],
+    });
+    mov = store.find('movements', id);
+  }
+  render();
+  paymentSheet(mov, formCtx(), {
+    duplicate: !!existing,
+    onShared: () => movementForm(store.find('movements', mov.id), formCtx(), { focusShared: true }),
+    onUndo: () => store.remove('movements', mov.id),
+  });
+}
 
 function download(name, text) {
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
@@ -120,12 +177,42 @@ function download(name, text) {
 
 const actions = {
   'toggle-add-menu': () => { ui.addMenu = !ui.addMenu; render(); },
-  add: (el) => { ui.addMenu = false; render(); forms[el.dataset.collection](null, { state: store.get() }); },
-  edit: (el) => forms[el.dataset.collection](store.find(el.dataset.collection, el.dataset.id), { state: store.get() }),
+  add: (el) => { ui.addMenu = false; render(); forms[el.dataset.collection](null, formCtx()); },
+  edit: (el) => forms[el.dataset.collection](store.find(el.dataset.collection, el.dataset.id), formCtx()),
+  'settle-share': (el) => {
+    const m = store.find('movements', el.dataset.id);
+    const sh = m?.shares?.find((x) => x.id === el.dataset.share);
+    if (!sh) return;
+    withUndo(`Cobrado: ${sh.name || 'parte sin nombre'} · ${m.merchant || 'gasto'}`, m);
+    store.upsert('movements', { ...m, shares: m.shares.map((x) => (x.id === sh.id ? { ...x, settledAt: Date.now() } : x)) });
+  },
+  'settle-person': (el) => {
+    const who = el.dataset.person.toLowerCase();
+    const touched = store.get().movements.filter((m) => m.type !== 'owe' && m.shares?.some((x) => !x.settledAt && (x.name || 'Sin nombre').toLowerCase() === who));
+    if (!touched.length) return;
+    ui.undo = null;
+    withUndo(`Cobrado todo lo de ${el.dataset.person}`, touched);
+    const now = Date.now();
+    for (const m of touched) store.upsert('movements', { ...m, shares: m.shares.map((x) => (!x.settledAt && (x.name || 'Sin nombre').toLowerCase() === who ? { ...x, settledAt: now } : x)) });
+  },
+  'settle-owe': (el) => {
+    const m = store.find('movements', el.dataset.id);
+    if (m) settleOweDialog(m, formCtx());
+  },
+  'copy-template': async (el) => {
+    try { await navigator.clipboard.writeText(el.dataset.text); el.textContent = 'Copiada'; } catch { prompt('Copia esta dirección:', el.dataset.text); }
+  },
+  undo: () => {
+    const u = ui.undo;
+    if (!u) return;
+    ui.undo = null;
+    for (const m of [].concat(u.item)) if (store.find('movements', m.id)) store.upsert('movements', m);
+    render();
+  },
   delete: async (el) => {
     const item = store.find(el.dataset.collection, el.dataset.id);
     if (!item) return;
-    const ok = await confirmDialog({ title: `Eliminar ${nouns[el.dataset.collection]}`, text: `Se eliminará «${item.name.replace(/[<>&]/g, '')}». Esta acción no se puede deshacer salvo que tengas una copia exportada.` });
+    const ok = await confirmDialog({ title: `Eliminar ${nouns[el.dataset.collection]}`, text: `Se eliminará «${esc(item.name || item.merchant || item.person || 'sin nombre')}». Esta acción no se puede deshacer salvo que tengas una copia exportada.` });
     if (ok) store.remove(el.dataset.collection, el.dataset.id);
   },
   range: (el) => { ui.range = el.dataset.range; render(); },
@@ -137,8 +224,8 @@ const actions = {
   'load-demo': () => store.loadDemo(),
   'reset-all': async () => {
     const text = account.status().user
-      ? 'Se eliminarán activos, deudas, suscripciones e histórico de tu cuenta y de todos tus dispositivos sincronizados. Los ajustes, las claves y la cuenta se conservan. No se puede deshacer.'
-      : 'Se eliminarán activos, deudas, suscripciones e histórico de este navegador. Los ajustes y claves se conservan. No se puede deshacer.';
+      ? 'Se eliminarán activos, deudas, suscripciones, gastos e histórico de tu cuenta y de todos tus dispositivos sincronizados. Los ajustes, las claves y la cuenta se conservan. No se puede deshacer.'
+      : 'Se eliminarán activos, deudas, suscripciones, gastos e histórico de este navegador. Los ajustes y claves se conservan. No se puede deshacer.';
     if (await confirmDialog({ title: 'Borrar todos los datos', text, confirm: 'Borrar todo' })) store.resetAll();
   },
   auth: (el) => authDialog(el.dataset.mode, account),
@@ -242,14 +329,16 @@ const typing = () => route() === 'ajustes' && document.activeElement?.matches('#
 account.addEventListener('change', () => {
   if (account.status().recovery && !document.getElementById('modal').open) authDialog('newpassword', account);
   if (!typing()) render();
+  handlePayment();
 });
 // Los cambios de precio no redibujan Ajustes (evita perder el foco al escribir claves).
 prices.addEventListener('change', () => { if (route() !== 'ajustes' || !document.activeElement?.matches('input')) render(); });
-window.addEventListener('hashchange', () => { ui.addMenu = false; render(); document.getElementById('main').focus({ preventScroll: true }); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => { ui.addMenu = false; if (hashParts().path === 'pago') { handlePayment(); return; } render(); document.getElementById('main').focus({ preventScroll: true }); window.scrollTo(0, 0); });
 
 shell();
 prices.setHoldings(state.assets);
 render();
+handlePayment();
 prices.start();
 // Configuración pública de Supabase (opcional). Sin ella: modo solo navegador.
 // App instalable y disponible sin conexión (solo con HTTPS o en localhost).

@@ -15,6 +15,8 @@ export const DEFAULT_SETTINGS = {
     finnhub: { enabled: false, apiKey: '' },
     twelvedata: { enabled: false, apiKey: '' },
   },
+  // Pagos con Apple Pay (atajo de iPhone): cuenta a la que se cargan por defecto.
+  payments: { accountId: '' },
 };
 
 export const BASE_CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF'];

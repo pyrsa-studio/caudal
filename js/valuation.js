@@ -2,6 +2,7 @@
 // Recibe los datos y una función que resuelve cotizaciones, y devuelve cifras.
 
 import { addDays, addMonths, isoDate, parseDate, startOfDay, daysBetween } from './dates.js';
+import { accountDeltas, receivables, payables, monthSpend } from './movements.js';
 
 export const ASSET_KINDS = {
   cash: { label: 'Efectivo', color: '#2F6B4F' },
@@ -12,6 +13,9 @@ export const ASSET_KINDS = {
   property: { label: 'Inmuebles', color: '#B4775A' },
   other: { label: 'Otros bienes', color: '#8A929B' },
 };
+
+// Grupo calculado (no se elige al crear un activo): dinero que te deben otras personas.
+const EXTRA_KINDS = { receivable: { label: 'Te deben', color: '#7FA9A0' } };
 
 // Tipos que pueden valorarse con precio de mercado (cantidad × cotización).
 export const MARKET_KINDS = ['stock', 'fund', 'crypto'];
@@ -33,9 +37,10 @@ export const FREQUENCIES = {
 export function toNumber(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
   if (v == null || v === '') return 0;
-  // Acepta "1.234,56", "1234,56" y "1234.56"
+  // Acepta "1.234,56", "1234,56", "1234.56" y "12.500" (punto de miles, como en es-ES)
   let s = String(v).trim().replace(/\s|€|\$/g, '');
   if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  else if (/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
   const n = Number(s);
   return Number.isFinite(n) ? n : 0;
 }
@@ -86,8 +91,9 @@ export function distribution(valued) {
   const groups = new Map();
   for (const v of valued) {
     if (v.value == null) continue;
-    const k = ASSET_KINDS[v.asset.kind] ? v.asset.kind : 'other';
-    if (!groups.has(k)) groups.set(k, { kind: k, ...ASSET_KINDS[k], value: 0, items: [] });
+    const kinds = { ...ASSET_KINDS, ...EXTRA_KINDS };
+    const k = kinds[v.asset.kind] ? v.asset.kind : 'other';
+    if (!groups.has(k)) groups.set(k, { kind: k, ...kinds[k], value: 0, items: [] });
     const g = groups.get(k);
     g.value += v.value;
     g.items.push(v);
@@ -161,14 +167,23 @@ export function seriesWithToday(history, totals, today = new Date()) {
  */
 export function buildPortfolio(state, { quoteFor, fx, today = new Date() }) {
   const base = state.settings.baseCurrency;
-  const valued = state.assets.map((a) => valueAsset(a, a.valuation === 'market' ? quoteFor(a) : null, fx, base));
+  const movements = state.movements || [];
+  // Saldo de las cuentas = saldo fijado a mano + movimientos posteriores.
+  const deltas = accountDeltas(movements, state.assets, fx);
+  const valued = state.assets.map((a) => {
+    const delta = deltas.get(a.id) || 0;
+    const v = valueAsset(delta ? { ...a, value: toNumber(a.value) + delta } : a, a.valuation === 'market' ? quoteFor(a) : null, fx, base);
+    return { ...v, asset: a, movementDelta: delta };
+  });
   const debts = state.debts.map((d) => ({ debt: d, value: debtValue(d, fx, base) }));
-  const totalAssets = valued.reduce((s, v) => s + (v.value ?? 0), 0);
-  const totalDebts = debts.reduce((s, d) => s + (d.value ?? 0), 0);
+  const owedToMe = receivables(movements, fx, base);
+  const iOwe = payables(movements, fx, base);
+  const totalAssets = valued.reduce((s, v) => s + (v.value ?? 0), 0) + owedToMe.total;
+  const totalDebts = debts.reduce((s, d) => s + (d.value ?? 0), 0) + iOwe.total;
   const unpriced = valued.filter((v) => v.status === 'unavailable');
   const loading = valued.filter((v) => v.status === 'loading');
   const totals = { assets: totalAssets, debts: totalDebts, net: totalAssets - totalDebts };
-  const series = seriesWithToday(state.history, state.assets.length || state.debts.length ? totals : null, today);
+  const series = seriesWithToday(state.history, state.assets.length || state.debts.length || movements.length ? totals : null, today);
 
   return {
     base,
@@ -179,11 +194,15 @@ export function buildPortfolio(state, { quoteFor, fx, today = new Date() }) {
     pricesPending: loading.length > 0,
     marketCount: valued.filter((v) => v.asset.valuation === 'market').length,
     liveCount: valued.filter((v) => v.status === 'live').length,
-    distribution: distribution(valued),
+    distribution: distribution(owedToMe.total > 0 ? [...valued, { asset: { kind: 'receivable', name: `${owedToMe.count} ${owedToMe.count === 1 ? 'parte pendiente' : 'partes pendientes'}` }, value: owedToMe.total }] : valued),
+    movements,
+    receivables: owedToMe,
+    payables: iOwe,
+    spend: monthSpend(movements, fx, base, today),
     subscriptions: { ...subscriptionCosts(state.subscriptions, fx, base), upcoming: upcomingCharges(state.subscriptions, today) },
     change30: changeSince(state.history, totals.net, 30, today),
     series,
     hasDemo: state.assets.some((a) => a.demo) || state.debts.some((d) => d.demo) || state.subscriptions.some((s) => s.demo),
-    isEmpty: !state.assets.length && !state.debts.length && !state.subscriptions.length,
+    isEmpty: !state.assets.length && !state.debts.length && !state.subscriptions.length && !movements.length,
   };
 }

@@ -9,7 +9,7 @@
 
 create table if not exists public.records (
   user_id            uuid        not null default auth.uid() references auth.users (id) on delete cascade,
-  collection         text        not null check (collection in ('assets', 'debts', 'subscriptions', 'history', 'settings')),
+  collection         text        not null check (collection in ('assets', 'debts', 'subscriptions', 'movements', 'history', 'settings')),
   id                 text        not null check (char_length(id) between 1 and 100),
   data               jsonb,
   deleted            boolean     not null default false,
@@ -23,6 +23,11 @@ create table if not exists public.records (
 );
 
 create index if not exists records_user_cursor on public.records (user_id, server_updated_at);
+
+-- Actualización de versiones anteriores: nuevas colecciones (movimientos).
+alter table public.records drop constraint if exists records_collection_check;
+alter table public.records add constraint records_collection_check
+  check (collection in ('assets', 'debts', 'subscriptions', 'movements', 'history', 'settings'));
 
 -- ---------- Reglas de acceso (servidor) ----------
 

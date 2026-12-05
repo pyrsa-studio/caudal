@@ -1,6 +1,7 @@
 # Caudal
 
-App personal para registrar y consultar tu patrimonio: activos, deudas y suscripciones.
+App personal para registrar y consultar tu patrimonio: activos, deudas, suscripciones y gastos
+(también compartidos, con lo que te deben y lo que debes).
 HTML, CSS y módulos ES, sin paso de compilación. Funciona **sin cuenta** (todo en el
 navegador) o, si lo configuras, con una **cuenta opcional** que sincroniza tus datos
 entre dispositivos usando Supabase.
@@ -35,6 +36,7 @@ js/
   store.js               almacén local: espacios por cuenta, cola de cambios pendientes, claves aparte
   crypto/e2ee.js         cifrado de extremo a extremo con libsodium (Argon2id + XChaCha20-Poly1305)
   valuation.js           lógica pura: valoración, totales, distribución, suscripciones, histórico
+  movements.js           lógica pura de gastos: reparto, saldos de cuentas, «te deben», «debes», atajo de Apple Pay
   demo.js                datos de demostración (todos con demo: true; nunca se sincronizan)
   sync/
     account.js           cuenta opcional: sesión, cambio de espacio, cerrar sesión, eliminar cuenta
@@ -47,9 +49,33 @@ js/
 tests/
   sync.test.mjs          dos dispositivos, dos personas, sin conexión, conflictos, RLS, borrado de cuenta
   e2ee.test.mjs          cifrado con dos dispositivos: bloqueo, frase, código, manipulación, desactivar
+  movements.test.mjs     gastos compartidos, saldos, cobros, pagos, importes y sincronización
   pgBackend.mjs          Postgres en memoria con el esquema real e imitación de auth.uid()
   supabase-stub.mjs      SIMULADOR de Supabase solo para probar la app en local (no seguro)
 ```
+
+## Gastos y gastos compartidos
+
+- **Lo pagué yo**: sale de la cuenta elegida. Si es compartido, indica cuántos sois o tu parte
+  exacta (y, si quieres, los nombres). Tu gasto del mes cuenta **solo tu parte**; el resto
+  aparece en **Te deben** y suma a tus activos hasta que lo cobras. Al marcar «Cobrado»
+  (por ejemplo, al llegar un Bizum), el dinero vuelve a la cuenta con la que pagaste.
+- **Lo pagó otra persona**: le debes tu parte. Cuenta como tu gasto y como deuda en **Debes**;
+  al marcar «Pagado» sale de la cuenta que elijas.
+- Los saldos no se reescriben: saldo de la cuenta = saldo que fijaste a mano + movimientos
+  apuntados **después**. Si escribes el saldo real del banco, lo anterior queda incluido y no
+  se cuenta dos veces.
+
+### Apple Pay (atajo de iPhone)
+
+Caudal no se conecta a Apple Pay ni al banco. Una automatización de **Atajos › Transacción**
+abre `…/#/pago?importe=…&comercio=…&tarjeta=…` y Caudal apunta el gasto (la guía paso a paso
+está en Ajustes › Pagos con Apple Pay). El atajo abre Safari, que guarda sus datos aparte de la
+app instalada: inicia sesión en Safari una vez para que los pagos lleguen a todos tus
+dispositivos. Si la misma dirección se abre dos veces en menos de 2 minutos, se apunta una vez.
+
+Si ya tenías el proyecto de Supabase creado, vuelve a ejecutar `supabase/schema.sql` (es
+idempotente) para que el servidor acepte la colección `movements`.
 
 ## Sincronización (opcional)
 
@@ -57,7 +83,7 @@ tests/
 
 | Se sincroniza | No se sincroniza |
 |---|---|
-| Activos, deudas, suscripciones | Claves API de CoinGecko, Finnhub y Twelve Data |
+| Activos, deudas, suscripciones, gastos | Claves API de CoinGecko, Finnhub y Twelve Data |
 | Histórico diario del patrimonio | Datos de demostración |
 | Preferencias: moneda, intervalos, proveedores activados | Caché de cotizaciones |
 

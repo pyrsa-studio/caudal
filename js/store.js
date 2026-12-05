@@ -17,7 +17,7 @@ const DATA_KEY = 'caudal:data:v1';
 const KEYS_KEY = 'caudal:keys:v1';
 const ACTIVE_KEY = 'caudal:active-space';
 const E2EE_KEY = 'caudal:e2ee:v1';
-export const COLLECTIONS = ['assets', 'debts', 'subscriptions'];
+export const COLLECTIONS = ['assets', 'debts', 'subscriptions', 'movements'];
 export const SETTINGS_ID = 'preferences';
 
 export const uid = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
@@ -38,6 +38,7 @@ function normalize(p = {}) {
     assets: Array.isArray(p.assets) ? p.assets : [],
     debts: Array.isArray(p.debts) ? p.debts : [],
     subscriptions: Array.isArray(p.subscriptions) ? p.subscriptions : [],
+    movements: Array.isArray(p.movements) ? p.movements : [],
     history: Array.isArray(p.history) ? p.history : [],
     demoHistoryPending: !!p.demoHistoryPending,
     settings: merge(structuredClone(DEFAULT_SETTINGS), p.settings),
@@ -110,6 +111,9 @@ export function createStore(storage) {
     const raw = readJSON(dataKey());
     if (raw) {
       state = normalize(raw);
+      // Copias de una versión sin movimientos: se vuelve a descargar todo una vez,
+      // por si otro dispositivo ya había subido movimientos que esta versión ignoró.
+      if (s && !Array.isArray(raw.movements)) state.sync.cursor = null;
       // Migración: versiones anteriores guardaban las claves junto a los datos.
       const legacy = stripKeys(state.settings);
       const keys = { ...legacy, ...(readJSON(keysKey()) || {}) };
@@ -193,7 +197,7 @@ export function createStore(storage) {
 
     loadDemo() {
       const demo = buildDemoData();
-      for (const c of COLLECTIONS) state[c] = [...state[c].filter((x) => !x.demo), ...demo[c]];
+      for (const c of COLLECTIONS) state[c] = [...state[c].filter((x) => !x.demo), ...(demo[c] || [])];
       state.history = state.history.filter((h) => !h.demo);
       state.demoHistoryPending = true;
       emit();

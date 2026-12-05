@@ -26,6 +26,7 @@ export function render(model, ctx) {
       <div class="menu-wrap">
         <button class="btn btn-primary" data-action="toggle-add-menu" aria-haspopup="menu" aria-expanded="${ctx.ui.addMenu ? 'true' : 'false'}">${icon('plus', 16)} Añadir</button>
         ${ctx.ui.addMenu ? `<div class="menu" role="menu">
+          <button role="menuitem" data-action="add" data-collection="movements">${icon('receipt', 16)} Gasto</button>
           <button role="menuitem" data-action="add" data-collection="assets">${icon('wallet', 16)} Activo</button>
           <button role="menuitem" data-action="add" data-collection="debts">${icon('debt', 16)} Deuda</button>
           <button role="menuitem" data-action="add" data-collection="subscriptions">${icon('repeat', 16)} Suscripción</button>
@@ -46,16 +47,18 @@ export function render(model, ctx) {
     <a class="kpi" href="#/patrimonio">
       <p class="kpi-label">Activos</p>
       <p class="kpi-value">${money(totals.assets)}</p>
-      <p class="kpi-foot">${assetsCount} ${assetsCount === 1 ? 'elemento' : 'elementos'}${unpricedNote}</p>
+      <p class="kpi-foot">${assetsCount} ${assetsCount === 1 ? 'elemento' : 'elementos'}${model.receivables.total ? ` · incl. ${money(model.receivables.total)} que te deben` : ''}${unpricedNote}</p>
     </a>
     <a class="kpi" href="#/deudas">
       <p class="kpi-label">Deudas</p>
       <p class="kpi-value">${money(totals.debts)}</p>
-      <p class="kpi-foot">${debtsCount} ${debtsCount === 1 ? 'obligación' : 'obligaciones'}</p>
+      <p class="kpi-foot">${debtsCount} ${debtsCount === 1 ? 'obligación' : 'obligaciones'}${model.payables.total ? ` · incl. ${money(model.payables.total)} que debes` : ''}</p>
     </a>
   </section>
 
   ${priceStatusBar(model, ctx.summary)}
+
+  ${model.movements.length ? spendCard(model) : ''}
 
   <section class="card">
     <div class="card-head">
@@ -146,4 +149,20 @@ function upcomingBody(model) {
       <div class="grow"><p class="row-title">${esc(sub.name)}</p><p class="row-sub">${esc(sub.category || 'Sin categoría')} · ${inDaysLabel(inDays)}</p></div>
       <p class="row-title num">${money(Number(sub.amount), { decimals: 2, currency: sub.currency || model.base })}</p>
     </li>`).join('')}</ul>${totals}`;
+}
+
+function spendCard(model) {
+  const s = model.spend;
+  const r = model.receivables;
+  const p = model.payables;
+  const top = s.byMerchant.slice(0, 3);
+  return `<section class="card">
+    <div class="card-head"><h2>Gastos de este mes</h2><a class="btn btn-ghost btn-sm" href="#/gastos">Ver gastos ${icon('arrowRight', 15)}</a></div>
+    <div class="cost-strip cost-strip-3">
+      <div><p class="muted">Tu gasto</p><p class="cost">${money(s.total, { decimals: 2 })}</p></div>
+      <a href="#/gastos"><p class="muted">Te deben</p><p class="cost ${r.total ? 'pos-text' : ''}">${money(r.total, { decimals: 2 })}</p>${r.people.length ? `<p class="row-sub">${r.people.slice(0, 3).map((x) => esc(x.name)).join(', ')}${r.people.length > 3 ? '…' : ''}</p>` : ''}</a>
+      <a href="#/gastos"><p class="muted">Debes</p><p class="cost ${p.total ? 'warn-text' : ''}">${money(p.total, { decimals: 2 })}</p></a>
+    </div>
+    ${top.length ? `<ul class="list">${top.map((x) => `<li class="dist-row"><div class="grow"><p class="row-title">${esc(x.name)}</p><div class="meter"><span style="width:${s.total ? (x.total / s.total) * 100 : 0}%"></span></div></div><p class="row-title num">${money(x.total, { decimals: 2 })}</p></li>`).join('')}</ul>` : ''}
+  </section>`;
 }

@@ -4,6 +4,7 @@ import { pageHeader, syncInfo } from '../components.js';
 import { PROVIDERS } from '../../prices/providers/index.js';
 import { FX_SOURCE } from '../../prices/fx.js';
 import { ASSET_KINDS } from '../../valuation.js';
+import { isPaymentAccount } from '../../movements.js';
 import { BASE_CURRENCIES } from '../../config.js';
 
 const opt = (v, label, cur) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${label}</option>`;
@@ -17,6 +18,8 @@ export function render(model, ctx) {
   return `${pageHeader('Ajustes', { subtitle: 'Cuenta, fuentes de precios, moneda y tus datos' })}
 
   ${accountCard(ctx.account)}
+
+  ${paymentsCard(ctx)}
 
   <section class="card">
     <div class="card-head"><h2>General</h2></div>
@@ -92,7 +95,7 @@ function accountCard(acc) {
   if (!acc.user) {
     return `<section class="card">${head}
       ${acc.sessionLost ? `<div class="sync-box sync-warn"><p><strong>${esc(info.label)}.</strong> ${esc(info.detail)}</p></div>` : ''}
-      <p class="muted intro">La cuenta es <strong>opcional</strong>. Con ella, tus activos, deudas, suscripciones, histórico y preferencias se sincronizan entre tus dispositivos. Sin ella, todo sigue funcionando solo en este navegador.</p>
+      <p class="muted intro">La cuenta es <strong>opcional</strong>. Con ella, tus activos, deudas, suscripciones, gastos, histórico y preferencias se sincronizan entre tus dispositivos. Sin ella, todo sigue funcionando solo en este navegador.</p>
       <div class="data-actions">
         <button class="btn btn-primary" data-action="auth" data-mode="signin">Iniciar sesión</button>
         ${acc.sessionLost ? '<button class="btn btn-ghost" data-action="forget-device">Salir y borrar la copia de este dispositivo</button>' : '<button class="btn btn-ghost" data-action="auth" data-mode="signup">Crear cuenta</button>'}
@@ -117,7 +120,7 @@ function accountCard(acc) {
     <details class="disclosure">
       <summary>Qué se sincroniza y cómo se protege</summary>
       <ul>
-        <li><strong>Se sincroniza:</strong> activos, deudas, suscripciones, histórico de patrimonio y preferencias (moneda, intervalos, proveedores activos).</li>
+        <li><strong>Se sincroniza:</strong> activos, deudas, suscripciones, gastos, histórico de patrimonio y preferencias (moneda, intervalos, proveedores activos).</li>
         <li><strong>No se sincroniza:</strong> las claves API de precios ni los datos de demostración.</li>
         <li><strong>Protección:</strong> conexión cifrada (HTTPS) y reglas en el servidor que impiden a cualquier otra cuenta leer o modificar tus datos.</li>
         ${acc.e2ee?.mode === 'encrypted'
@@ -163,4 +166,37 @@ function e2eeSection(acc) {
       <button class="btn btn-ghost btn-sm" data-action="e2ee" data-mode="newcode" ${dis}>Nuevo código de recuperación</button>
       <button class="btn-link" data-action="e2ee" data-mode="disable" ${dis}>Desactivar</button>
     </div></div>`;
+}
+
+function paymentsCard(ctx) {
+  const st = ctx.state.settings;
+  const acc = ctx.account;
+  const accounts = ctx.state.assets.filter(isPaymentAccount);
+  const appUrl = `${location.origin}${location.pathname}`;
+  const template = `${appUrl}#/pago?importe=[Importe]&comercio=[Comercio]&tarjeta=[Tarjeta]`;
+  const needsLogin = !acc?.configured || !acc?.user;
+  return `<section class="card" id="pagos">
+    <div class="card-head"><h2>${icon('bolt', 18)} Pagos con Apple Pay</h2></div>
+    <p class="muted intro">Con un atajo del iPhone, cada pago con Apple Pay abre Caudal y se apunta solo: importe, comercio y cuenta. Después puedes marcarlo como compartido. Caudal no se conecta a tu banco ni a Apple Pay: solo recibe lo que le envía tu atajo.</p>
+    <label class="field"><span>Cuenta a la que se cargan</span>
+      <select data-setting="payments.accountId">
+        <option value="">Ninguna (solo apuntar el gasto)</option>
+        ${accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === st.payments?.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
+      </select>
+      <small>${accounts.length ? 'Si una cuenta se llama como la tarjeta que envía el atajo, se usa esa.' : 'Añade en Patrimonio una cuenta bancaria o efectivo con valor manual para poder descontar los pagos.'}</small></label>
+    ${needsLogin ? `<div class="sync-box sync-warn"><p><strong>Necesitas iniciar sesión.</strong> El atajo abre Caudal en Safari, que guarda sus datos aparte de la app instalada. Con tu cuenta iniciada en Safari (y la frase de cifrado introducida una vez, si la usas), los pagos llegan a todos tus dispositivos.</p></div>` : ''}
+    <details class="disclosure" open>
+      <summary>Cómo crear el atajo (una sola vez, en el iPhone)</summary>
+      <ol class="steps">
+        <li>Abre la app <strong>Atajos</strong> › pestaña <strong>Automatización</strong> › <strong>+</strong> (o «Nueva automatización»).</li>
+        <li>Elige <strong>Transacción</strong>. Marca tus tarjetas, deja todas las categorías y elige <strong>Ejecutar inmediatamente</strong>. Pulsa <strong>Siguiente</strong> › <strong>Nueva automatización vacía</strong>.</li>
+        <li>Añade la acción <strong>Codificar URL</strong> y en su campo elige la variable <strong>Entrada del atajo</strong> › <strong>Importe</strong>.</li>
+        <li>Añade otra <strong>Codificar URL</strong> con <strong>Entrada del atajo</strong> › <strong>Comercio</strong>.</li>
+        <li>Añade la acción <strong>Texto</strong> y pega la dirección de abajo. Sustituye <code>[Importe]</code> y <code>[Comercio]</code> por las dos variables «URL codificada» (en ese orden). <code>[Tarjeta]</code> es opcional: pon <strong>Entrada del atajo</strong> › <strong>Tarjeta o pase</strong> (codificada) o borra <code>&amp;tarjeta=[Tarjeta]</code>.</li>
+        <li>Añade <strong>Abrir URL</strong> con la variable <strong>Texto</strong>. Listo.</li>
+      </ol>
+      <div class="copy-row"><code class="url-template">${esc(template)}</code><button class="btn btn-ghost btn-sm" data-action="copy-template" data-text="${esc(template)}">${icon('copy', 15)} Copiar</button></div>
+      <p class="footnote">Los nombres de las acciones pueden variar un poco según la versión de iOS. Si el mismo pago llega dos veces en dos minutos, solo se apunta una vez. Puedes probarlo con <a href="#/pago?importe=1%2C00%20%E2%82%AC&comercio=Prueba%20del%20atajo">un pago de prueba de 1,00 €</a> y luego pulsar «Deshacer».</p>
+    </details>
+  </section>`;
 }
