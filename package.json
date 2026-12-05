@@ -1,0 +1,22 @@
+{
+  "name": "caudal",
+  "version": "0.2.0",
+  "private": true,
+  "description": "App personal para registrar y consultar tu patrimonio",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/",
+    "postinstall": "node scripts/vendor.mjs",
+    "stub": "node tests/supabase-stub.mjs",
+    "build": "node scripts/build.mjs",
+    "deploy": "node scripts/deploy.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.0",
+    "libsodium-wrappers-sumo": "0.8.4"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1"
+  }
+}

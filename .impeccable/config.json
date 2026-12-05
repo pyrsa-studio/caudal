@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "index.html"
+        ],
+        "createdAt": "2026-12-05T00:37:03.795Z",
+        "reason": "Claude: pulse only renders for quotes received over a live WebSocket in the last 2 min (state 'live'); it marks genuinely live data"
+      }
+    ]
+  }
+}
