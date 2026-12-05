@@ -58,7 +58,7 @@ function receivablesCard(r, model) {
         </div>
         <ul class="owed-items">${person.items.map(({ movement: m, share }) => `
           <li>
-            <span class="grow">${esc(m.merchant || 'Gasto')} <span class="muted">· ${short(m.date)}</span></span>
+            <span class="grow">${esc(m.merchant || 'Gasto')} <span class="muted nowrap">· ${short(m.date)}</span></span>
             <span class="num">${amt(share.amount, m.currency, model.base)}</span>
             <button class="btn btn-ghost btn-sm" data-action="settle-share" data-id="${esc(m.id)}" data-share="${esc(share.id)}">${icon('check', 15)} Cobrado</button>
           </li>`).join('')}</ul>
